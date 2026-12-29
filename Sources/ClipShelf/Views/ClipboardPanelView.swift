@@ -1,0 +1,791 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class PanelViewModel: ObservableObject {
+    @Published var searchText: String = ""
+    @Published var selectedFilter: ClipFilter = .all
+    @Published var selectedItemID: UUID?
+    @Published var editingItem: ClipItem?
+    @Published var focusSearchTrigger: Int = 0
+    @Published var accessibilityGranted: Bool = PasteHelper.isAccessibilityGranted(prompt: false)
+    @Published var openAnimationCounter: Int = 0
+
+    func refreshAccessibility() {
+        accessibilityGranted = PasteHelper.isAccessibilityGranted(prompt: false)
+    }
+
+    func resetForOpen(items: [ClipItem]) {
+        refreshAccessibility()
+        if let first = items.first, selectedItemID == nil || !items.contains(where: { $0.id == selectedItemID }) {
+            selectedItemID = first.id
+        }
+        focusSearchTrigger += 1
+        openAnimationCounter += 1
+    }
+
+    func reconcileSelection(with visibleItems: [ClipItem]) {
+        if let current = selectedItemID, visibleItems.contains(where: { $0.id == current }) {
+            return
+        }
+        selectedItemID = visibleItems.first?.id
+    }
+
+    func moveSelection(delta: Int, in visibleItems: [ClipItem]) {
+        guard !visibleItems.isEmpty else {
+            selectedItemID = nil
+            return
+        }
+        guard let currentID = selectedItemID,
+              let index = visibleItems.firstIndex(where: { $0.id == currentID }) else {
+            selectedItemID = visibleItems.first?.id
+            return
+        }
+        let nextIndex = max(0, min(visibleItems.count - 1, index + delta))
+        selectedItemID = visibleItems[nextIndex].id
+    }
+}
+
+struct ClipboardPanelView: View {
+    @ObservedObject var store: ClipboardStore
+    @ObservedObject var viewModel: PanelViewModel
+
+    let onPasteItem: (ClipItem) -> Void
+    let onCopyItem: (ClipItem) -> Void
+    let onOpenSettings: () -> Void
+    let onClose: () -> Void
+
+    @FocusState private var isSearchFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var filterNamespace
+    @State private var copiedFeedbackID: UUID?
+    @State private var pinBounceTrigger: Int = 0
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
+    private static let detailDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private var visibleItems: [ClipItem] {
+        store.filteredItems(search: viewModel.searchText, filter: viewModel.selectedFilter)
+    }
+
+    private var selectedItem: ClipItem? {
+        if let id = viewModel.selectedItemID, let match = visibleItems.first(where: { $0.id == id }) {
+            return match
+        }
+        return visibleItems.first
+    }
+
+    private var canAutoPaste: Bool {
+        store.settings.autoPasteOnSelect && viewModel.accessibilityGranted
+    }
+
+    var body: some View {
+        ZStack {
+            PanelBackdropView()
+
+            VStack(spacing: 0) {
+                headerBar
+                Divider().opacity(DesignMetrics.usesLiquidGlass ? 0.22 : 0.45)
+                searchAndFilterBar
+                Divider().opacity(DesignMetrics.usesLiquidGlass ? 0.18 : 0.35)
+
+                HStack(spacing: 0) {
+                    clipListPane
+                        .frame(width: 326)
+                    Divider().opacity(DesignMetrics.usesLiquidGlass ? 0.20 : 0.45)
+                    previewPane
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                Divider().opacity(DesignMetrics.usesLiquidGlass ? 0.20 : 0.45)
+                footerBar
+            }
+
+            if let toast = store.toastMessage {
+                VStack {
+                    Spacer()
+                    ToastPillView(message: toast, iconName: toastIcon(for: toast))
+                        .padding(.bottom, 44)
+                }
+                .allowsHitTesting(false)
+                .transition(reduceMotion ? .opacity : .asymmetric(
+                    insertion: .scale(scale: 0.90).combined(with: .move(edge: .bottom)).combined(with: .opacity),
+                    removal: .opacity.combined(with: .scale(scale: 0.96))
+                ))
+            }
+        }
+        .frame(width: DesignMetrics.panelWidth, height: DesignMetrics.panelHeight)
+        .clipShape(RoundedRectangle(cornerRadius: DesignMetrics.panelCornerRadius, style: .continuous))
+        .clipSpecularBorder(cornerRadius: DesignMetrics.panelCornerRadius)
+        .animation(DesignMetrics.snappySpring(reduceMotion: reduceMotion), value: store.toastMessage)
+        .animation(DesignMetrics.snappySpring(reduceMotion: reduceMotion), value: store.isPaused)
+        .onChange(of: viewModel.focusSearchTrigger) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                isSearchFocused = true
+            }
+        }
+        .onChange(of: viewModel.searchText) { _ in
+            withAnimation(DesignMetrics.gentleEase(reduceMotion: reduceMotion)) {
+                viewModel.reconcileSelection(with: visibleItems)
+            }
+        }
+        .onChange(of: viewModel.selectedFilter) { _ in
+            withAnimation(DesignMetrics.morphSpring(reduceMotion: reduceMotion)) {
+                viewModel.reconcileSelection(with: visibleItems)
+            }
+        }
+        .onChange(of: store.items.count) { _ in
+            withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
+                viewModel.reconcileSelection(with: visibleItems)
+            }
+        }
+        .sheet(item: $viewModel.editingItem) { item in
+            ClipEditSheet(
+                item: item,
+                onSave: { newText, newLabel in
+                    store.updateItem(item, newText: newText, newLabel: newLabel)
+                    viewModel.editingItem = nil
+                },
+                onCancel: {
+                    viewModel.editingItem = nil
+                }
+            )
+        }
+    }
+
+    private func toastIcon(for message: String) -> String {
+        let lower = message.lowercased()
+        if lower.contains("paused") { return "pause.circle.fill" }
+        if lower.contains("resumed") { return "play.circle.fill" }
+        if lower.contains("pinned") && !lower.contains("unpinned") { return "pin.fill" }
+        if lower.contains("unpinned") { return "pin.slash.fill" }
+        if lower.contains("deleted") || lower.contains("cleared") { return "trash.fill" }
+        if lower.contains("export") { return "square.and.arrow.up.fill" }
+        return "checkmark.circle.fill"
+    }
+
+    // MARK: - Header
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.accentColor, Color.accentColor.opacity(0.75)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Image(systemName: "doc.on.clipboard.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .clipSymbolBounce(value: viewModel.openAnimationCounter, enabled: !reduceMotion)
+            }
+            .frame(width: 28, height: 28)
+            .shadow(color: Color.accentColor.opacity(0.28), radius: 5, y: 2)
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text("ClipShelf")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("\(store.items.count) saved item\(store.items.count == 1 ? "" : "s")")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .clipNumericTransition()
+            }
+
+            Spacer()
+
+            ClipGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
+                            store.isPaused.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: store.isPaused ? "pause.fill" : "waveform")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(store.isPaused ? .orange : .green)
+                                .clipSymbolReplaceTransition()
+                                .clipSymbolPulse(isActive: !store.isPaused, enabled: !reduceMotion)
+                            Text(store.isPaused ? "Paused" : "Listening")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                    }
+                    .clipGlassButton(prominent: false, tint: store.isPaused ? .orange : .green)
+                    .controlSize(.small)
+                    .help(store.isPaused ? "Resume saving copied text" : "Pause saving copied text")
+
+                    Button(action: onOpenSettings) {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 12.5))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Circle())
+                    }
+                    .clipGlassButton()
+                    .clipCircleButtonShape()
+                    .controlSize(.small)
+                    .help("Settings (⌘,)")
+
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Circle())
+                    }
+                    .clipGlassButton()
+                    .clipCircleButtonShape()
+                    .controlSize(.small)
+                    .help("Close (Esc)")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+    }
+
+    // MARK: - Search & Filter
+
+    private var searchAndFilterBar: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundColor(.secondary)
+                    .font(.system(size: 13.5, weight: .medium))
+
+                TextField("Search copied text, labels, or apps…", text: $viewModel.searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+                    .focused($isSearchFocused)
+
+                if !viewModel.searchText.isEmpty {
+                    Button {
+                        withAnimation(DesignMetrics.gentleEase(reduceMotion: reduceMotion)) {
+                            viewModel.searchText = ""
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(.secondary)
+                            .font(.system(size: 13.5))
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.scale.combined(with: .opacity))
+                }
+
+                Text(store.settings.hotkeyPreset.displayLabel)
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2.5)
+                    .background(Color.primary.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8.5)
+            .clipGlassSurface(
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous),
+                interactive: true
+            )
+
+            ClipGlassContainer(spacing: 6) {
+                HStack(spacing: 6) {
+                    ForEach(ClipFilter.allCases) { filter in
+                        let isActive = viewModel.selectedFilter == filter
+                        Button {
+                            withAnimation(DesignMetrics.morphSpring(reduceMotion: reduceMotion)) {
+                                viewModel.selectedFilter = filter
+                            }
+                        } label: {
+                            HStack(spacing: 4.5) {
+                                Image(systemName: filter.symbolName)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(filter.rawValue)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                if filter == .pinned && store.pinnedCount > 0 {
+                                    Text("\(store.pinnedCount)")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .clipNumericTransition()
+                                        .opacity(isActive ? 0.94 : 0.65)
+                                }
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .foregroundColor(isActive ? (DesignMetrics.usesLiquidGlass ? .primary : .white) : .primary.opacity(0.82))
+                            .background {
+                                if isActive {
+                                    MorphingFilterPill(namespace: filterNamespace, tint: .accentColor)
+                                } else {
+                                    Capsule()
+                                        .fill(Color.primary.opacity(DesignMetrics.usesLiquidGlass ? 0.05 : 0.06))
+                                }
+                            }
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - List Pane
+
+    private var clipListPane: some View {
+        Group {
+            if visibleItems.isEmpty {
+                emptyListView
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
+                                ClipRowView(
+                                    item: item,
+                                    shortcutNumber: index < 9 ? index + 1 : nil,
+                                    isSelected: selectedItem?.id == item.id,
+                                    showSourceApp: store.settings.showSourceApp,
+                                    relativeTime: Self.relativeFormatter.localizedString(for: item.copiedAt, relativeTo: Date()),
+                                    reduceMotion: reduceMotion,
+                                    onSelect: {
+                                        withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
+                                            viewModel.selectedItemID = item.id
+                                        }
+                                    },
+                                    onDoubleClick: {
+                                        onPasteItem(item)
+                                    },
+                                    onPin: {
+                                        withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
+                                            pinBounceTrigger += 1
+                                            store.togglePin(item)
+                                        }
+                                    },
+                                    onDelete: {
+                                        withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
+                                            store.delete(item)
+                                        }
+                                    }
+                                )
+                                .id(item.id)
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+                        }
+                        .padding(9)
+                    }
+                    .clipSoftScrollEdge()
+                    .onChange(of: viewModel.selectedItemID) { newID in
+                        if let newID {
+                            withAnimation(DesignMetrics.gentleEase(reduceMotion: reduceMotion)) {
+                                proxy.scrollTo(newID, anchor: .center)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyListView: some View {
+        VStack(spacing: 11) {
+            Image(systemName: store.items.isEmpty ? "doc.on.clipboard" : "magnifyingglass")
+                .font(.system(size: 32, weight: .light))
+                .foregroundColor(.secondary.opacity(0.75))
+                .clipSymbolReplaceTransition()
+
+            Text(store.items.isEmpty ? "No copied text yet" : "No matching clips")
+                .font(.system(size: 13.5, weight: .semibold))
+
+            Text(store.items.isEmpty
+                 ? "Copy anything with ⌘C and it will appear here automatically."
+                 : "Try a different search term or switch filter tabs.")
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 26)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Preview Pane
+
+    private var previewPane: some View {
+        Group {
+            if let item = selectedItem {
+                VStack(alignment: .leading, spacing: 11) {
+                    // Metadata header
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                if item.isPinned {
+                                    Label("Pinned", systemImage: "pin.fill")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundColor(.orange)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(Color.orange.opacity(0.15))
+                                        .clipShape(Capsule())
+                                        .transition(.scale.combined(with: .opacity))
+                                }
+                                if let label = item.customLabel, !label.isEmpty {
+                                    Text(label)
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .lineLimit(1)
+                                } else {
+                                    Text(item.isLink ? "Link" : (item.isMultiLine ? "Multi-line Snippet" : "Copied Text"))
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                }
+                            }
+
+                            HStack(spacing: 7) {
+                                Text(Self.detailDateFormatter.string(from: item.copiedAt))
+                                if store.settings.showSourceApp, let app = item.sourceAppName, !app.isEmpty {
+                                    Text("•")
+                                    Text(app)
+                                }
+                            }
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                        }
+
+                        Spacer()
+
+                        HStack(spacing: 5) {
+                            statBadge("\(item.characterCount) chars")
+                            statBadge("\(item.wordCount) words")
+                            if item.lineCount > 1 {
+                                statBadge("\(item.lineCount) lines")
+                            }
+                        }
+                    }
+
+                    // Preview content card (kept clean & non-glass for high text legibility)
+                    ScrollView {
+                        Text(item.text)
+                            .font(item.isMultiLine
+                                  ? .system(size: 12.5, design: .monospaced)
+                                  : .system(size: 13.5))
+                            .lineSpacing(3.5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .padding(14)
+                    }
+                    .clipSoftScrollEdge()
+                    .background(
+                        RoundedRectangle(cornerRadius: DesignMetrics.cardCornerRadius, style: .continuous)
+                            .fill(Color(NSColor.textBackgroundColor).opacity(DesignMetrics.usesLiquidGlass ? 0.58 : 0.65))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignMetrics.cardCornerRadius, style: .continuous)
+                            .stroke(Color.primary.opacity(0.09), lineWidth: 1)
+                    )
+                    .id(item.id)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.99)))
+
+                    // Accessibility hint banner when auto-paste needs permission
+                    if store.settings.autoPasteOnSelect && !viewModel.accessibilityGranted {
+                        HStack(spacing: 7) {
+                            Image(systemName: "info.circle.fill")
+                                .foregroundColor(.orange)
+                                .font(.system(size: 12))
+                            Text("Enable Accessibility in Settings to auto-paste directly into apps.")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Button("Enable") {
+                                PasteHelper.isAccessibilityGranted(prompt: true)
+                                PasteHelper.openAccessibilitySettings()
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .buttonStyle(.link)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6.5)
+                        .background(Color.orange.opacity(0.11))
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+
+                    // Floating Liquid Glass action bar
+                    ClipGlassContainer(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button {
+                                triggerCopyCheck(for: item.id)
+                                onPasteItem(item)
+                            } label: {
+                                HStack(spacing: 5.5) {
+                                    Image(systemName: copiedFeedbackID == item.id
+                                          ? "checkmark"
+                                          : (canAutoPaste ? "doc.on.clipboard.fill" : "doc.on.doc.fill"))
+                                        .clipSymbolReplaceTransition()
+                                    Text(copiedFeedbackID == item.id
+                                         ? "Copied"
+                                         : (canAutoPaste ? "Paste" : "Copy"))
+                                }
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                            }
+                            .clipGlassButton(prominent: true, tint: copiedFeedbackID == item.id ? .green : .accentColor)
+
+                            if canAutoPaste {
+                                Button {
+                                    triggerCopyCheck(for: item.id)
+                                    onCopyItem(item)
+                                } label: {
+                                    Label("Copy Only", systemImage: "doc.on.doc")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .clipGlassButton()
+                            }
+
+                            if item.isLink, let url = URL(string: item.trimmedText) {
+                                Button {
+                                    NSWorkspace.shared.open(url)
+                                } label: {
+                                    Label("Open", systemImage: "safari")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .clipGlassButton()
+                            }
+
+                            Spacer()
+
+                            Button {
+                                withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
+                                    pinBounceTrigger += 1
+                                    store.togglePin(item)
+                                }
+                            } label: {
+                                Image(systemName: item.isPinned ? "pin.slash.fill" : "pin")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(item.isPinned ? .orange : .primary)
+                                    .clipSymbolReplaceTransition()
+                                    .clipSymbolBounce(value: pinBounceTrigger, enabled: !reduceMotion)
+                                    .frame(width: 24, height: 20)
+                            }
+                            .clipGlassButton()
+                            .help(item.isPinned ? "Unpin (⌘P)" : "Pin (⌘P)")
+
+                            Button {
+                                viewModel.editingItem = item
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 12))
+                                    .frame(width: 24, height: 20)
+                            }
+                            .clipGlassButton()
+                            .help("Edit label or text (⌘E)")
+
+                            Button(role: .destructive) {
+                                withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
+                                    store.delete(item)
+                                }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 12))
+                                    .frame(width: 24, height: 20)
+                            }
+                            .clipGlassButton()
+                            .help("Delete (⌘⌫)")
+                        }
+                    }
+                }
+                .padding(14)
+                .animation(DesignMetrics.gentleEase(reduceMotion: reduceMotion), value: selectedItem?.id)
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "text.cursor")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundColor(.secondary.opacity(0.6))
+                    Text("Select a clip to preview")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func triggerCopyCheck(for id: UUID) {
+        withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
+            copiedFeedbackID = id
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            if copiedFeedbackID == id {
+                withAnimation(DesignMetrics.gentleEase(reduceMotion: reduceMotion)) {
+                    copiedFeedbackID = nil
+                }
+            }
+        }
+    }
+
+    private func statBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundColor(.secondary)
+            .clipNumericTransition()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Color.primary.opacity(0.06))
+            .clipShape(Capsule())
+    }
+
+    // MARK: - Footer
+
+    private var footerBar: some View {
+        HStack(spacing: 14) {
+            hintItem("↑↓", "Select")
+            hintItem("↩", canAutoPaste ? "Paste" : "Copy")
+            hintItem("⇧↩", "Copy")
+            hintItem("⌘1–9", "Quick Grab")
+            hintItem("⌘P", "Pin")
+            hintItem("⌘E", "Edit")
+            hintItem("⌘⌫", "Delete")
+            Spacer()
+            hintItem("Esc", "Close")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private func hintItem(_ key: String, _ label: String) -> some View {
+        HStack(spacing: 4) {
+            Text(key)
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundColor(.primary.opacity(0.78))
+                .padding(.horizontal, 4.5)
+                .padding(.vertical, 1.5)
+                .background(Color.primary.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+        }
+    }
+}
+
+private struct ClipRowView: View {
+    let item: ClipItem
+    let shortcutNumber: Int?
+    let isSelected: Bool
+    let showSourceApp: Bool
+    let relativeTime: String
+    let reduceMotion: Bool
+    let onSelect: () -> Void
+    let onDoubleClick: () -> Void
+    let onPin: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3.5) {
+                HStack(spacing: 5) {
+                    if item.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundColor(isSelected ? .white : .orange)
+                            .clipSymbolReplaceTransition()
+                    } else if item.isLink {
+                        Image(systemName: "link")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(isSelected ? .white.opacity(0.92) : .accentColor)
+                    } else if item.isMultiLine {
+                        Image(systemName: "text.alignleft")
+                            .font(.system(size: 9.5))
+                            .foregroundColor(isSelected ? .white.opacity(0.85) : .secondary)
+                    }
+
+                    Text(item.previewTitle)
+                        .font(.system(size: 12.5, weight: item.customLabel != nil ? .semibold : .medium))
+                        .foregroundColor(isSelected ? .white : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                if let secondary = item.secondaryPreview, !secondary.isEmpty {
+                    Text(secondary)
+                        .font(.system(size: 11))
+                        .foregroundColor(isSelected ? .white.opacity(0.84) : .secondary)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 6) {
+                    Text(relativeTime)
+                    if showSourceApp, let app = item.sourceAppName, !app.isEmpty {
+                        Text("•")
+                        Text(app)
+                            .lineLimit(1)
+                    }
+                }
+                .font(.system(size: 10.5))
+                .foregroundColor(isSelected ? .white.opacity(0.80) : .secondary)
+            }
+
+            Spacer(minLength: 4)
+
+            if isHovered && !isSelected {
+                HStack(spacing: 5) {
+                    Button(action: onPin) {
+                        Image(systemName: item.isPinned ? "pin.slash" : "pin")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    Button(action: onDelete) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 2)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            } else if let shortcutNumber {
+                Text("⌘\(shortcutNumber)")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundColor(isSelected ? .white.opacity(0.95) : .secondary)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 2)
+                    .background(isSelected ? Color.white.opacity(0.22) : Color.primary.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: DesignMetrics.rowCornerRadius, style: .continuous)
+                .fill(isSelected ? Color.accentColor : (isHovered ? Color.primary.opacity(0.07) : Color.clear))
+        )
+        .scaleEffect(isHovered && !isSelected && !reduceMotion ? 1.008 : 1.0)
+        .contentShape(Rectangle())
+        .animation(DesignMetrics.gentleEase(reduceMotion: reduceMotion), value: isHovered)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .onTapGesture(count: 2) {
+            onSelect()
+            onDoubleClick()
+        }
+        .onTapGesture(count: 1) {
+            onSelect()
+        }
+    }
+}
