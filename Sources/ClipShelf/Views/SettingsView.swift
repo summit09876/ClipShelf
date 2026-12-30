@@ -20,6 +20,14 @@ struct SettingsView: View {
     @ObservedObject var viewModel: SettingsViewModel
     var onTestGlow: (() -> Void)? = nil
 
+    private var appVersionString: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.5.0"
+        if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, !build.isEmpty {
+            return "\(short) (\(build))"
+        }
+        return short
+    }
+
     var body: some View {
         TabView {
             generalTab
@@ -78,8 +86,8 @@ struct SettingsView: View {
                         .foregroundColor(.accentColor)
                         .frame(width: 24, height: 24)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Design Engine")
-                            .font(.system(size: 12.5, weight: .medium))
+                        Text("ClipShelf v\(appVersionString)")
+                            .font(.system(size: 12.5, weight: .semibold))
                         Text(DesignMetrics.activeDesignEngineName)
                             .font(.caption)
                             .foregroundColor(.secondary)

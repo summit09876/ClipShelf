@@ -31,12 +31,17 @@ jobs:
         run: ./build_app.sh
 
       - name: Zip app bundle
+        id: pack
         run: |
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          ZIP_NAME="ClipShelf-v${VERSION}-macOS.zip"
           cd dist
-          ditto -c -k --keepParent ClipShelf.app ClipShelf-macOS.zip
+          ditto -c -k --keepParent ClipShelf.app "$ZIP_NAME"
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ClipShelf-macOS
-          path: dist/ClipShelf-macOS.zip
+          name: ClipShelf-v${{ steps.pack.outputs.version }}-macOS
+          path: dist/${{ steps.pack.outputs.zip_name }}
