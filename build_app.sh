@@ -4,7 +4,7 @@ set -euo pipefail
 APP_NAME="ClipShelf"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION_FILE="$ROOT_DIR/VERSION"
-APP_VERSION="1.5.0"
+APP_VERSION="1.6.0"
 if [[ -f "$VERSION_FILE" ]]; then
   APP_VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
 fi

@@ -1,16 +1,16 @@
-# ClipShelf `v1.5.0`
+# ClipShelf `v1.6.0`
 
-A lightweight, native macOS menu bar clipboard manager written in **Swift** and **SwiftUI**, designed for **macOS 26 Tahoe** and **macOS 27 Golden Gate** with full **Liquid Glass** materials, morphing animations, rich text & image preservation, pinning, and categories.
+A lightweight, native macOS menu bar clipboard manager written in **Swift** and **SwiftUI**, designed for **macOS 26 Tahoe** and **macOS 27 Golden Gate** with full **Liquid Glass** materials, morphing animations, rich text & image preservation, pinning, categories, and live themes.
 
-> **Current Version:** `v1.5.0` (build `14`) — see [Version History](#version-history--whats-new) below for all new features by version.
+> **Current Version:** `v1.6.0` (build `15`) — see [Version History](#version-history--whats-new) below for all new features by version.
 
 ## Quick Download & Run (Bash Commands)
 
 ### Option 1: From the latest `.zip` download
-Download **[ClipShelf-v1.5.0.zip](https://github.com/summit09876/ClipShelf/archive/refs/tags/v1.5.0.zip)** (or the [branch zip](https://github.com/summit09876/ClipShelf/archive/refs/heads/feat/images-richtext-categories.zip)), unzip it, then run:
+Download **[ClipShelf-v1.6.0.zip](https://github.com/summit09876/ClipShelf/archive/refs/tags/v1.6.0.zip)** (or the [branch zip](https://github.com/summit09876/ClipShelf/archive/refs/heads/feat/images-richtext-categories.zip)), unzip it, then run:
 
 ```bash
-cd ~/Downloads/ClipShelf-1.5.0 && chmod +x build_app.sh && ./build_app.sh --install
+cd ~/Downloads/ClipShelf-1.6.0 && chmod +x build_app.sh && ./build_app.sh --install
 ```
 
 *(If you unzipped the branch archive instead, use `cd ~/Downloads/ClipShelf-feat-images-richtext-categories`.)*
@@ -28,7 +28,7 @@ cd ~/Downloads/ClipShelf-new && git pull && ./build_app.sh && pkill -x ClipShelf
 ### Option 4: Build a distributable versioned macOS app `.zip` locally
 ```bash
 ./build_app.sh --zip
-# Creates dist/ClipShelf-v1.5.0-macOS.zip
+# Creates dist/ClipShelf-v1.6.0-macOS.zip
 ```
 
 Look for the clipboard icon in the top-right macOS menu bar (or press **`⇧⌘V`**). You can check the installed version anytime in **Settings → General**.
@@ -37,7 +37,18 @@ Look for the clipboard icon in the top-right macOS menu bar (or press **`⇧⌘V
 
 ## Version History / What's New
 
-### `v1.5.0` *(Latest)*
+### `v1.6.0` *(Latest)*
+- **Settings → Appearance (Font Size, Window Box Sizes & Themes):**
+  - **Live Theme Picker:** Choose between **System**, **Light**, **Dark**, **Midnight**, and **Warm Paper** themes, plus **7 Accent Colors** (*Purple*, *Blue*, *Teal*, *Green*, *Orange*, *Pink*, *Indigo*). Updates Quick Copy, Full Panel, Settings window, active focus rings, and tab pills immediately.
+  - **Font Size Slider:** Scale fonts live from **85% – 145%** (with live preview text and one-click **Reset**) across Quick Copy cards, list rows, toolbar/tabs, rich-text previews, and the Full Panel.
+  - **Window Box Sizes:** Quick presets (**Compact**, **Default**, **Large**, **XL**) plus fine sliders for **Quick Copy Width** (`360–640 pt`), **Quick Copy Height** (`480–860 pt`), **Full Panel Width** (`720–1160 pt`), and **Full Panel Height** (`440–780 pt`) — clamped safely to your screen size and applied live. Grid card heights adapt automatically to keep 4 rows clean.
+- **Fixed `Links` Tab Hang & Glitch:**
+  - Stopped synchronous WebKit `.html` `NSAttributedString` parsing from stalling the main thread on compact card/list previews (`allowHTMLParsing: false` for cards) and added negative caching (`failedRichTextIDs` / `failedCardPreviewIDs`) so broken rich payloads never retry on every re-render.
+  - Pure links now display crisp domain titles with accent-tinted URLs (no WebKit HTML stall and safe truncation for massive tracking URLs).
+  - Removed `morphSpring` animation warping across `LazyVGrid` ↔ `LazyVStack` tab switches and added `.id(viewModel.selectedTab)` to reset scroll offset cleanly on every tab switch.
+  - Added fast length/prefix guards to `ClipItem.isLink` before constructing `URL(string:)`.
+
+### `v1.5.0`
 - **Versioning system:** Added single-source-of-truth [`VERSION`](VERSION) file, synced `Info.plist` (`CFBundleShortVersionString` / `CFBundleVersion`), live version badge in **Settings → General**, versioned `build_app.sh` output + `--zip` flag, versioned GitHub Actions artifact names, and release changelog in this README.
 - **No hover auto-scroll:** Moving the cursor over Quick Copy clips no longer scrolls the menu automatically; scrolling follows keyboard arrow navigation only (`scrollRequestToken` decoupled from hover).
 - **Larger Quick Copy UI & fonts:** Enlarged top toolbar buttons/search bar, category tab pills, bottom bar, empty state, card preview fonts (`12.8pt` mono / `13.5pt` prose in grid, `14pt`/`13pt` in list), and cached rich-text previews.

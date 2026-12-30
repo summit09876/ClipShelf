@@ -33,6 +33,10 @@ final class ClipboardStore: ObservableObject {
             if oldValue.launchAtLogin != settings.launchAtLogin {
                 onLaunchAtLoginChanged?(settings.launchAtLogin)
             }
+            if oldValue.fontScale != settings.fontScale {
+                cardPreviewCache.removeAll(keepingCapacity: true)
+                failedCardPreviewIDs.removeAll(keepingCapacity: true)
+            }
         }
     }
     @Published var toastMessage: String?
@@ -53,6 +57,8 @@ final class ClipboardStore: ObservableObject {
     private let appIconCache = NSCache<NSString, NSImage>()
     private var missingAppIconBundleIDs = Set<String>()
     private var cardPreviewCache: [UUID: AttributedString] = [:]
+    private var failedRichTextIDs = Set<UUID>()
+    private var failedCardPreviewIDs = Set<UUID>()
 
     private let settingsKey = "com.clipshelf.settings.v1"
     private let maxTextLength = 1_000_000
@@ -532,11 +538,14 @@ final class ClipboardStore: ObservableObject {
         return image
     }
 
-    func attributedString(for item: ClipItem) -> NSAttributedString? {
+    func attributedString(for item: ClipItem, allowHTMLParsing: Bool = true) -> NSAttributedString? {
         guard item.isRichText else { return nil }
         let cacheKey = item.id.uuidString as NSString
         if let cached = richTextCache.object(forKey: cacheKey) {
             return cached
+        }
+        if allowHTMLParsing && failedRichTextIDs.contains(item.id) {
+            return nil
         }
 
         var loaded: NSAttributedString?
@@ -552,7 +561,9 @@ final class ClipboardStore: ObservableObject {
             }
         }
 
-        if loaded == nil, let htmlFile = item.htmlFilename {
+        // Only invoke WebKit's HTML importer when explicitly allowed (single-item detail pane),
+        // never synchronously for every row/card in a scrolling list or tab switch.
+        if loaded == nil, allowHTMLParsing, let htmlFile = item.htmlFilename {
             let url = mediaDirectoryURL.appendingPathComponent(htmlFile)
             if let data = try? Data(contentsOf: url) {
                 loaded = try? NSAttributedString(
@@ -568,6 +579,8 @@ final class ClipboardStore: ObservableObject {
 
         if let loaded {
             richTextCache.setObject(loaded, forKey: cacheKey)
+        } else if allowHTMLParsing {
+            failedRichTextIDs.insert(item.id)
         }
         return loaded
     }
@@ -597,15 +610,21 @@ final class ClipboardStore: ObservableObject {
     }
 
     func cardAttributedPreview(for item: ClipItem) -> AttributedString? {
-        guard item.isRichText else { return nil }
+        // Pure links render much cleaner and faster as plain URL text (avoids WebKit HTML stalls).
+        guard item.isRichText, !item.isLink else { return nil }
         if let cached = cardPreviewCache[item.id] {
             return cached
         }
-        guard let nsAttr = attributedString(for: item), nsAttr.length > 0 else {
+        if failedCardPreviewIDs.contains(item.id) {
+            return nil
+        }
+        guard let nsAttr = attributedString(for: item, allowHTMLParsing: false), nsAttr.length > 0 else {
+            failedCardPreviewIDs.insert(item.id)
             return nil
         }
 
         let maxLen = 220
+        let scale = CGFloat(settings.fontScale)
         let slice = nsAttr.attributedSubstring(from: NSRange(location: 0, length: min(nsAttr.length, maxLen)))
         var result = AttributedString(slice.string)
 
@@ -622,7 +641,7 @@ final class ClipboardStore: ObservableObject {
                 let isBold = traits.contains(.bold)
                 let isItalic = traits.contains(.italic)
                 var font = Font.system(
-                    size: isMono ? 13.0 : 13.5,
+                    size: (isMono ? 13.0 : 13.5) * scale,
                     weight: isBold ? .semibold : .regular,
                     design: isMono ? .monospaced : .default
                 )
@@ -811,6 +830,8 @@ final class ClipboardStore: ObservableObject {
             items[index].contentHash = sha256Hex(of: Data(newText.utf8))
             richTextCache.removeObject(forKey: item.id.uuidString as NSString)
             cardPreviewCache.removeValue(forKey: item.id)
+            failedRichTextIDs.remove(item.id)
+            failedCardPreviewIDs.remove(item.id)
         }
 
         scheduleSave()
@@ -839,6 +860,8 @@ final class ClipboardStore: ObservableObject {
         imageCache.removeAllObjects()
         richTextCache.removeAllObjects()
         cardPreviewCache.removeAll()
+        failedRichTextIDs.removeAll()
+        failedCardPreviewIDs.removeAll()
         scheduleSave()
         showToast("History cleared")
     }
@@ -1013,6 +1036,8 @@ final class ClipboardStore: ObservableObject {
             if let f = item.imageFilename { imageCache.removeObject(forKey: f as NSString) }
             richTextCache.removeObject(forKey: item.id.uuidString as NSString)
             cardPreviewCache.removeValue(forKey: item.id)
+            failedRichTextIDs.remove(item.id)
+            failedCardPreviewIDs.remove(item.id)
         }
         let dir = mediaDirectoryURL
         storageQueue.async {

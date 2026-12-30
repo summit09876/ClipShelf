@@ -21,7 +21,7 @@ struct SettingsView: View {
     var onTestGlow: (() -> Void)? = nil
 
     private var appVersionString: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.5.0"
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.6.0"
         if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, !build.isEmpty {
             return "\(short) (\(build))"
         }
@@ -33,6 +33,11 @@ struct SettingsView: View {
             generalTab
                 .tabItem {
                     Label("General", systemImage: "gearshape")
+                }
+
+            appearanceTab
+                .tabItem {
+                    Label("Appearance", systemImage: "paintbrush")
                 }
 
             categoriesTab
@@ -50,10 +55,12 @@ struct SettingsView: View {
                     Label("Privacy & Storage", systemImage: "internaldrive")
                 }
         }
-        .frame(width: 512, height: 416)
+        .frame(width: 544, height: 472)
         .padding(.top, 6)
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
+        .preferredColorScheme(store.settings.theme.colorScheme)
+        .tint(store.settings.accentTheme.swiftUIColor)
         .onAppear {
             viewModel.refreshAccessibility()
         }
@@ -205,6 +212,148 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .clipSoftScrollEdge()
+    }
+
+    // MARK: - Appearance
+
+    private var appearanceTab: some View {
+        Form {
+            Section("Theme") {
+                HStack(spacing: 8) {
+                    ForEach(AppTheme.allCases) { theme in
+                        let isSelected = store.settings.theme == theme
+                        Button {
+                            store.settings.theme = theme
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: theme.symbolName)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(isSelected ? store.settings.accentTheme.swiftUIColor : .secondary)
+                                Text(theme.displayName)
+                                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                                    .foregroundColor(isSelected ? .primary : .secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(isSelected
+                                          ? store.settings.accentTheme.swiftUIColor.opacity(0.16)
+                                          : Color.primary.opacity(0.05))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(isSelected
+                                            ? store.settings.accentTheme.swiftUIColor
+                                            : Color.primary.opacity(0.08),
+                                            lineWidth: isSelected ? 1.5 : 0.8)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Text("Accent Color")
+                        .font(.system(size: 12.5))
+                    Spacer()
+                    ForEach(AppAccent.allCases) { accent in
+                        let isSelected = store.settings.accentTheme == accent
+                        Button {
+                            store.settings.accentTheme = accent
+                        } label: {
+                            Circle()
+                                .fill(accent.swiftUIColor)
+                                .frame(width: 20, height: 20)
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.primary.opacity(isSelected ? 0.85 : 0.12), lineWidth: isSelected ? 2.2 : 0.8)
+                                        .frame(width: isSelected ? 25 : 20, height: isSelected ? 25 : 20)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(accent.displayName)
+                    }
+                }
+            }
+
+            Section("Font Size") {
+                HStack(spacing: 10) {
+                    Text("A")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.secondary)
+                    Slider(value: $store.settings.fontScale, in: 0.85...1.45, step: 0.05)
+                    Text("A")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(.secondary)
+                    Text("\(Int(round(store.settings.fontScale * 100)))%")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .frame(width: 44, alignment: .trailing)
+                    Button("Reset") {
+                        store.settings.fontScale = 1.0
+                    }
+                    .clipGlassButton()
+                    .controlSize(.small)
+                    .disabled(abs(store.settings.fontScale - 1.0) < 0.01)
+                }
+
+                Text("Sample clip preview — \"Copied text scales live across Quick Copy and ClipShelf.\"")
+                    .font(.system(size: 13 * CGFloat(store.settings.fontScale)))
+                    .foregroundColor(.primary.opacity(0.88))
+                    .lineLimit(2)
+                    .padding(.vertical, 2)
+            }
+
+            Section("Window Box Sizes") {
+                HStack(spacing: 8) {
+                    ForEach(WindowSizePreset.allCases) { preset in
+                        Button(preset.displayName) {
+                            store.settings.quickMenuWidth = preset.quickMenuSize.width
+                            store.settings.quickMenuHeight = preset.quickMenuSize.height
+                            store.settings.panelWidth = preset.panelSize.width
+                            store.settings.panelHeight = preset.panelSize.height
+                        }
+                        .clipGlassButton(
+                            prominent: Int(store.settings.quickMenuWidth) == Int(preset.quickMenuSize.width)
+                                && Int(store.settings.quickMenuHeight) == Int(preset.quickMenuSize.height),
+                            tint: store.settings.accentTheme.swiftUIColor
+                        )
+                        .controlSize(.small)
+                    }
+                    Spacer()
+                    Button("Reset") {
+                        let d = WindowSizePreset.standard
+                        store.settings.quickMenuWidth = d.quickMenuSize.width
+                        store.settings.quickMenuHeight = d.quickMenuSize.height
+                        store.settings.panelWidth = d.panelSize.width
+                        store.settings.panelHeight = d.panelSize.height
+                    }
+                    .clipGlassButton()
+                    .controlSize(.small)
+                }
+
+                sizeSliderRow(title: "Quick Copy Width", value: $store.settings.quickMenuWidth, range: 360...640)
+                sizeSliderRow(title: "Quick Copy Height", value: $store.settings.quickMenuHeight, range: 480...860)
+                sizeSliderRow(title: "Full Panel Width", value: $store.settings.panelWidth, range: 720...1160)
+                sizeSliderRow(title: "Full Panel Height", value: $store.settings.panelHeight, range: 440...780)
+            }
+        }
+        .formStyle(.grouped)
+        .clipSoftScrollEdge()
+    }
+
+    private func sizeSliderRow(title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.system(size: 12))
+                .frame(width: 126, alignment: .leading)
+            Slider(value: value, in: range, step: 2)
+            Text("\(Int(round(value.wrappedValue))) pt")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(.secondary)
+                .frame(width: 54, alignment: .trailing)
+        }
     }
 
     // MARK: - Categories

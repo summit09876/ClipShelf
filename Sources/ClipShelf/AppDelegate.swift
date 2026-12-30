@@ -85,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
-        let panelRect = NSRect(x: 0, y: 0, width: DesignMetrics.panelWidth, height: DesignMetrics.panelHeight)
+        let panelRect = NSRect(x: 0, y: 0, width: CGFloat(store.settings.panelWidth), height: CGFloat(store.settings.panelHeight))
         let hostingView = NSHostingView(rootView: contentView)
         hostingView.sizingOptions = []
         hostingView.frame = panelRect
@@ -106,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = false
+        panel.appearance = store.settings.theme.nsAppearance
         panel.delegate = self
 
         self.panel = panel
@@ -131,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
-        let initialRect = NSRect(x: 0, y: 0, width: DesignMetrics.quickMenuWidth, height: DesignMetrics.quickMenuHeight)
+        let initialRect = NSRect(x: 0, y: 0, width: CGFloat(store.settings.quickMenuWidth), height: CGFloat(store.settings.quickMenuHeight))
         let hostingView = NSHostingView(rootView: contentView)
         hostingView.sizingOptions = []
         hostingView.frame = initialRect
@@ -152,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         menuPanel.hidesOnDeactivate = false
         menuPanel.isMovableByWindowBackground = false
+        menuPanel.appearance = store.settings.theme.nsAppearance
         menuPanel.delegate = self
 
         self.quickMenuPanel = menuPanel
@@ -205,11 +207,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        store.$settings
+            .map(\.theme)
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] theme in
+                self?.applyTheme(theme)
+            }
+            .store(in: &cancellables)
+
+        store.$settings
+            .map { [$0.quickMenuWidth, $0.quickMenuHeight, $0.panelWidth, $0.panelHeight] }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.applyWindowSizes()
+            }
+            .store(in: &cancellables)
+
         store.onClipCaptured = { [weak self] item in
             guard let self, self.store.settings.showNotchGlow else { return }
             let thumb = item.isImage ? self.store.image(for: item) : nil
             self.notchGlow.show(item: item, thumbnail: thumb)
         }
+    }
+
+    private func applyTheme(_ theme: AppTheme) {
+        let appearance = theme.nsAppearance
+        panel?.appearance = appearance
+        quickMenuPanel?.appearance = appearance
+        settingsWindow?.appearance = appearance
+    }
+
+    private func applyWindowSizes() {
+        if let menuPanel = quickMenuPanel {
+            let size = clampedQuickMenuSize()
+            let origin = preferredQuickMenuOrigin(width: size.width, height: size.height)
+            menuPanel.setFrame(NSRect(origin: origin, size: size), display: menuPanel.isVisible)
+        }
+        if let panel = panel {
+            let size = clampedPanelSize()
+            panel.setContentSize(size)
+            if panel.isVisible {
+                panel.setFrameOrigin(preferredPanelOrigin(for: panel))
+            }
+        }
+    }
+
+    private func clampedQuickMenuSize() -> NSSize {
+        let screen = NSScreen.main?.visibleFrame
+        let maxW = screen.map { max(360, $0.width - 24) } ?? 640
+        let maxH = screen.map { max(480, $0.height - 24) } ?? 860
+        let w = min(maxW, CGFloat(store.settings.quickMenuWidth))
+        let h = min(maxH, CGFloat(store.settings.quickMenuHeight))
+        return NSSize(width: round(w), height: round(h))
+    }
+
+    private func clampedPanelSize() -> NSSize {
+        let screen = NSScreen.main?.visibleFrame
+        let maxW = screen.map { max(720, $0.width - 32) } ?? 1160
+        let maxH = screen.map { max(440, $0.height - 40) } ?? 780
+        let w = min(maxW, CGFloat(store.settings.panelWidth))
+        let h = min(maxH, CGFloat(store.settings.panelHeight))
+        return NSSize(width: round(w), height: round(h))
     }
 
     private func setupKeyMonitor() {
@@ -271,7 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func computeQuickMenuHeight() -> CGFloat {
-        return DesignMetrics.quickMenuHeight
+        return clampedQuickMenuSize().height
     }
 
     private func showQuickMenu() {
@@ -286,9 +346,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let items = currentQuickMenuItems()
         quickMenuViewModel.prepareForOpen(firstItemID: items.first?.id)
 
-        let targetHeight = computeQuickMenuHeight()
-        let targetOrigin = preferredQuickMenuOrigin(width: DesignMetrics.quickMenuWidth, height: targetHeight)
-        let targetFrame = NSRect(x: targetOrigin.x, y: targetOrigin.y, width: DesignMetrics.quickMenuWidth, height: targetHeight)
+        let targetSize = clampedQuickMenuSize()
+        let targetOrigin = preferredQuickMenuOrigin(width: targetSize.width, height: targetSize.height)
+        let targetFrame = NSRect(origin: targetOrigin, size: targetSize)
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if reduceMotion {
@@ -583,7 +643,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "ClipShelf Settings"
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
-        window.setContentSize(NSSize(width: 528, height: 500))
+        window.setContentSize(NSSize(width: 560, height: 540))
+        window.appearance = store.settings.theme.nsAppearance
         window.center()
         window.isReleasedWhenClosed = false
         window.delegate = self

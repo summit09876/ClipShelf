@@ -150,6 +150,86 @@ enum MenuBarClickBehavior: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum AppTheme: String, CaseIterable, Identifiable, Codable {
+    case system
+    case light
+    case dark
+    case midnight
+    case warmPaper = "warm_paper"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        case .midnight: return "Midnight"
+        case .warmPaper: return "Warm Paper"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        case .midnight: return "sparkles"
+        case .warmPaper: return "doc.richtext.fill"
+        }
+    }
+}
+
+enum AppAccent: String, CaseIterable, Identifiable, Codable {
+    case purple
+    case blue
+    case teal
+    case green
+    case orange
+    case pink
+    case indigo
+
+    var id: String { rawValue }
+
+    var displayName: String { rawValue.capitalized }
+}
+
+enum WindowSizePreset: String, CaseIterable, Identifiable, Codable {
+    case compact
+    case standard
+    case large
+    case extraLarge = "extra_large"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .compact: return "Compact"
+        case .standard: return "Default"
+        case .large: return "Large"
+        case .extraLarge: return "XL"
+        }
+    }
+
+    var quickMenuSize: (width: Double, height: Double) {
+        switch self {
+        case .compact: return (376, 560)
+        case .standard: return (424, 690)
+        case .large: return (488, 760)
+        case .extraLarge: return (560, 820)
+        }
+    }
+
+    var panelSize: (width: Double, height: Double) {
+        switch self {
+        case .compact: return (740, 470)
+        case .standard: return (840, 556)
+        case .large: return (960, 640)
+        case .extraLarge: return (1080, 720)
+        }
+    }
+}
+
 struct ClipItem: Identifiable, Codable, Equatable, Hashable {
     let id: UUID
     var kind: ClipKind
@@ -250,6 +330,11 @@ struct ClipItem: Identifiable, Codable, Equatable, Hashable {
         guard !isImage else { return false }
         let candidate = trimmedText
         guard !candidate.isEmpty,
+              candidate.count <= 2048 else {
+            return false
+        }
+        let lower = candidate.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:") || lower.hasPrefix("ftp://"),
               !candidate.contains(where: { $0.isWhitespace || $0.isNewline }),
               let url = URL(string: candidate),
               let scheme = url.scheme?.lowercased(),
@@ -357,6 +442,15 @@ struct AppSettings: Codable, Equatable {
     var quickMenuItemLimit: Int = 12
     var showNotchGlow: Bool = true
 
+    // Appearance & Layout
+    var theme: AppTheme = .system
+    var accentTheme: AppAccent = .purple
+    var fontScale: Double = 1.0
+    var quickMenuWidth: Double = 424
+    var quickMenuHeight: Double = 690
+    var panelWidth: Double = 840
+    var panelHeight: Double = 556
+
     static let historyLimitOptions: [Int] = [50, 100, 200, 500, 1000]
     static let imageLimitOptions: [Int] = [5, 10, 20, 50]
     static let quickMenuLimitOptions: [Int] = [5, 8, 12, 15, 20]
@@ -378,5 +472,13 @@ struct AppSettings: Codable, Equatable {
         self.menuBarClickBehavior = try c.decodeIfPresent(MenuBarClickBehavior.self, forKey: .menuBarClickBehavior) ?? .quickMenu
         self.quickMenuItemLimit = try c.decodeIfPresent(Int.self, forKey: .quickMenuItemLimit) ?? 12
         self.showNotchGlow = try c.decodeIfPresent(Bool.self, forKey: .showNotchGlow) ?? true
+        self.theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? .system
+        self.accentTheme = try c.decodeIfPresent(AppAccent.self, forKey: .accentTheme) ?? .purple
+        let rawScale = try c.decodeIfPresent(Double.self, forKey: .fontScale) ?? 1.0
+        self.fontScale = max(0.85, min(1.45, rawScale))
+        self.quickMenuWidth = max(360, min(640, try c.decodeIfPresent(Double.self, forKey: .quickMenuWidth) ?? 424))
+        self.quickMenuHeight = max(480, min(860, try c.decodeIfPresent(Double.self, forKey: .quickMenuHeight) ?? 690))
+        self.panelWidth = max(720, min(1160, try c.decodeIfPresent(Double.self, forKey: .panelWidth) ?? 840))
+        self.panelHeight = max(440, min(780, try c.decodeIfPresent(Double.self, forKey: .panelHeight) ?? 556))
     }
 }

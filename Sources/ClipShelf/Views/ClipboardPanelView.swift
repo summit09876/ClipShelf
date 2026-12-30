@@ -104,9 +104,29 @@ struct ClipboardPanelView: View {
         store.settings.autoPasteOnSelect && viewModel.accessibilityGranted
     }
 
+    private var fontScale: CGFloat {
+        CGFloat(store.settings.fontScale)
+    }
+
+    private var accentColor: Color {
+        store.settings.accentTheme.swiftUIColor
+    }
+
+    private var panelWidth: CGFloat {
+        CGFloat(store.settings.panelWidth)
+    }
+
+    private var panelHeight: CGFloat {
+        CGFloat(store.settings.panelHeight)
+    }
+
+    private var listPaneWidth: CGFloat {
+        round(max(290, min(460, panelWidth * 0.395)))
+    }
+
     var body: some View {
         ZStack {
-            PanelBackdropView()
+            PanelBackdropView(theme: store.settings.theme)
 
             VStack(spacing: 0) {
                 headerBar
@@ -116,7 +136,7 @@ struct ClipboardPanelView: View {
 
                 HStack(spacing: 0) {
                     clipListPane
-                        .frame(width: 334)
+                        .frame(width: listPaneWidth)
                     Divider().opacity(DesignMetrics.usesLiquidGlass ? 0.20 : 0.45)
                     previewPane
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -139,9 +159,11 @@ struct ClipboardPanelView: View {
                 ))
             }
         }
-        .frame(width: DesignMetrics.panelWidth, height: DesignMetrics.panelHeight)
+        .frame(width: panelWidth, height: panelHeight)
         .clipShape(RoundedRectangle(cornerRadius: DesignMetrics.panelCornerRadius, style: .continuous))
         .clipSpecularBorder(cornerRadius: DesignMetrics.panelCornerRadius)
+        .preferredColorScheme(store.settings.theme.colorScheme)
+        .tint(accentColor)
         .animation(DesignMetrics.snappySpring(reduceMotion: reduceMotion), value: store.toastMessage)
         .animation(DesignMetrics.snappySpring(reduceMotion: reduceMotion), value: store.isPaused)
         .onChange(of: viewModel.focusSearchTrigger) { _ in
@@ -512,6 +534,8 @@ struct ClipboardPanelView: View {
                                     isHovered: viewModel.hoveredItemID == item.id,
                                     showSourceApp: store.settings.showSourceApp,
                                     relativeTime: Self.relativeFormatter.localizedString(for: item.copiedAt, relativeTo: Date()),
+                                    fontScale: fontScale,
+                                    accentColor: accentColor,
                                     highlightNamespace: rowHighlightNamespace,
                                     reduceMotion: reduceMotion,
                                     onHoverChange: { hovering in
@@ -938,7 +962,7 @@ struct ClipboardPanelView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(shape.stroke(Color.primary.opacity(0.09), lineWidth: 1))
-        } else if item.isRichText, let attributed = store.attributedString(for: item) {
+        } else if item.isRichText, let attributed = store.attributedString(for: item, allowHTMLParsing: !item.isLink) {
             RichTextPreviewView(attributedString: attributed)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(
@@ -950,8 +974,9 @@ struct ClipboardPanelView: View {
             ScrollView {
                 Text(item.text)
                     .font(item.isMultiLine
-                          ? .system(size: 12.5, design: .monospaced)
-                          : .system(size: 13.5))
+                          ? .system(size: 12.5 * fontScale, design: .monospaced)
+                          : .system(size: 13.5 * fontScale))
+                    .foregroundColor(item.isLink ? accentColor : .primary)
                     .lineSpacing(3.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
@@ -1079,6 +1104,8 @@ private struct ClipRowView: View {
     let isHovered: Bool
     let showSourceApp: Bool
     let relativeTime: String
+    let fontScale: CGFloat
+    let accentColor: Color
     let highlightNamespace: Namespace.ID
     let reduceMotion: Bool
     let onHoverChange: (Bool) -> Void
@@ -1105,29 +1132,29 @@ private struct ClipRowView: View {
                 HStack(spacing: 5) {
                     if item.isPinned {
                         Image(systemName: "pin.fill")
-                            .font(.system(size: 9.5))
+                            .font(.system(size: 9.5 * fontScale))
                             .foregroundColor(isSelected ? .white : .orange)
                             .clipSymbolReplaceTransition()
                     } else if item.isImage && thumbnail == nil {
                         Image(systemName: "photo")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 9.5 * fontScale, weight: .semibold))
                             .foregroundColor(isSelected ? .white.opacity(0.92) : .pink)
                     } else if item.isRichText {
                         Image(systemName: "textformat")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(isSelected ? .white.opacity(0.92) : .purple)
+                            .font(.system(size: 9.5 * fontScale, weight: .semibold))
+                            .foregroundColor(isSelected ? .white.opacity(0.92) : accentColor)
                     } else if item.isLink {
                         Image(systemName: "link")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(isSelected ? .white.opacity(0.92) : .accentColor)
+                            .font(.system(size: 9.5 * fontScale, weight: .semibold))
+                            .foregroundColor(isSelected ? .white.opacity(0.92) : accentColor)
                     } else if item.isMultiLine {
                         Image(systemName: "text.alignleft")
-                            .font(.system(size: 9.5))
+                            .font(.system(size: 9.5 * fontScale))
                             .foregroundColor(isSelected ? .white.opacity(0.85) : .secondary)
                     }
 
                     Text(item.previewTitle)
-                        .font(.system(size: 12.5, weight: item.customLabel != nil ? .semibold : .medium))
+                        .font(.system(size: 12.5 * fontScale, weight: item.customLabel != nil ? .semibold : .medium))
                         .foregroundColor(isSelected ? .white : .primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -1135,7 +1162,7 @@ private struct ClipRowView: View {
 
                 if let secondary = item.secondaryPreview, !secondary.isEmpty {
                     Text(secondary)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 10.5 * fontScale))
                         .foregroundColor(isSelected ? .white.opacity(0.84) : .secondary)
                         .lineLimit(1)
                 }
@@ -1149,7 +1176,7 @@ private struct ClipRowView: View {
                             Text(category.name)
                                 .lineLimit(1)
                         }
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 9.5 * fontScale, weight: .semibold))
                         .foregroundColor(isSelected ? .white.opacity(0.92) : category.color.swiftUIColor)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
@@ -1166,7 +1193,7 @@ private struct ClipRowView: View {
                             .lineLimit(1)
                     }
                 }
-                .font(.system(size: 10))
+                .font(.system(size: 10 * fontScale))
                 .foregroundColor(isSelected ? .white.opacity(0.80) : .secondary)
             }
 
@@ -1176,13 +1203,13 @@ private struct ClipRowView: View {
                 HStack(spacing: 5) {
                     Button(action: onPin) {
                         Image(systemName: item.isPinned ? "pin.slash" : "pin")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10.5 * fontScale))
                             .foregroundColor(.secondary)
                     }
                     .buttonStyle(.plain)
                     Button(action: onDelete) {
                         Image(systemName: "trash")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10.5 * fontScale))
                             .foregroundColor(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -1190,7 +1217,7 @@ private struct ClipRowView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             } else if let shortcutNumber {
                 Text("⌘\(shortcutNumber)")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .font(.system(size: 10 * fontScale, weight: .semibold, design: .rounded))
                     .foregroundColor(isSelected ? .white.opacity(0.95) : .secondary)
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 2)
@@ -1204,8 +1231,8 @@ private struct ClipRowView: View {
             ZStack {
                 if isSelected {
                     RoundedRectangle(cornerRadius: DesignMetrics.rowCornerRadius, style: .continuous)
-                        .fill(Color.accentColor)
-                        .shadow(color: Color.accentColor.opacity(0.28), radius: 6, y: 2)
+                        .fill(accentColor)
+                        .shadow(color: accentColor.opacity(0.28), radius: 6, y: 2)
                         .matchedGeometryEffect(id: "panelRowHighlight", in: highlightNamespace)
                 } else if isHovered {
                     RoundedRectangle(cornerRadius: DesignMetrics.rowCornerRadius, style: .continuous)
