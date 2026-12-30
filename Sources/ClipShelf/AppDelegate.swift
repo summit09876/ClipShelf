@@ -12,15 +12,19 @@ private final class FloatingPanel: NSPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = ClipboardStore()
     private let viewModel = PanelViewModel()
+    private let quickMenuViewModel = QuickMenuViewModel()
     private let settingsViewModel = SettingsViewModel()
     private let hotKeyManager = HotKeyManager()
+    private let notchGlow = NotchGlowController()
 
     private var statusItem: NSStatusItem?
     private var panel: FloatingPanel?
+    private var quickMenuPanel: FloatingPanel?
     private var settingsWindow: NSWindow?
     private var previousApp: NSRunningApplication?
     private var keyMonitor: Any?
     private var isAnimatingClose: Bool = false
+    private var isAnimatingQuickMenuClose: Bool = false
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -28,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusItem()
         setupPanel()
+        setupQuickMenuPanel()
         setupHotKey()
         setupObservers()
         setupKeyMonitor()
@@ -52,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "ClipShelf")
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "ClipShelf — Click to view clipboard history"
+            button.toolTip = "ClipShelf — Click for quick copy"
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -91,21 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             backing: .buffered,
             defer: false
         )
-
-        // Native Liquid Glass panel backing on macOS 26 Tahoe & macOS 27 Golden Gate
-        #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            let glassView = NSGlassEffectView(frame: panelRect)
-            glassView.style = .regular
-            glassView.cornerRadius = DesignMetrics.panelCornerRadius
-            glassView.contentView = hostingView
-            panel.contentView = glassView
-        } else {
-            panel.contentView = hostingView
-        }
-        #else
-        panel.contentView = hostingView
-        #endif
+        applyGlassContainer(hostingView: hostingView, to: panel, rect: panelRect, cornerRadius: DesignMetrics.panelCornerRadius)
 
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -119,9 +110,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.panel = panel
     }
 
+    private func setupQuickMenuPanel() {
+        let contentView = QuickMenuPanelView(
+            store: store,
+            viewModel: quickMenuViewModel,
+            onSelectItem: { [weak self] item, asPlainText in
+                self?.handleQuickMenuSelection(item, asPlainText: asPlainText)
+            },
+            onOpenFullPanel: { [weak self] in
+                self?.hideQuickMenu(animated: false)
+                self?.showPanel()
+            },
+            onOpenSettings: { [weak self] in
+                self?.hideQuickMenu(animated: false)
+                self?.openSettingsWindow()
+            },
+            onQuit: {
+                NSApp.terminate(nil)
+            }
+        )
+
+        let initialRect = NSRect(x: 0, y: 0, width: DesignMetrics.quickMenuWidth, height: 320)
+        let hostingView = NSHostingView(rootView: contentView)
+        hostingView.sizingOptions = []
+        hostingView.frame = initialRect
+        hostingView.autoresizingMask = [.width, .height]
+
+        let menuPanel = FloatingPanel(
+            contentRect: initialRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        applyGlassContainer(hostingView: hostingView, to: menuPanel, rect: initialRect, cornerRadius: DesignMetrics.quickMenuCornerRadius)
+
+        menuPanel.isOpaque = false
+        menuPanel.backgroundColor = .clear
+        menuPanel.hasShadow = true
+        menuPanel.level = .popUpMenu
+        menuPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        menuPanel.hidesOnDeactivate = false
+        menuPanel.isMovableByWindowBackground = false
+        menuPanel.delegate = self
+
+        self.quickMenuPanel = menuPanel
+    }
+
+    private func applyGlassContainer(hostingView: NSView, to panel: NSPanel, rect: NSRect, cornerRadius: CGFloat) {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glassView = NSGlassEffectView(frame: rect)
+            glassView.style = .regular
+            glassView.cornerRadius = cornerRadius
+            glassView.contentView = hostingView
+            panel.contentView = glassView
+        } else {
+            panel.contentView = hostingView
+        }
+        #else
+        panel.contentView = hostingView
+        #endif
+    }
+
     private func setupHotKey() {
         hotKeyManager.onHotKeyPressed = { [weak self] in
             Task { @MainActor [weak self] in
+                self?.hideQuickMenu(animated: false)
                 self?.togglePanel()
             }
         }
@@ -149,6 +203,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.updateStatusIcon(isPaused: self.store.isPaused)
             }
             .store(in: &cancellables)
+
+        store.onClipCaptured = { [weak self] item in
+            guard let self, self.store.settings.showNotchGlow else { return }
+            let thumb = item.isImage ? self.store.image(for: item) : nil
+            self.notchGlow.show(item: item, thumbnail: thumb)
+        }
     }
 
     private func setupKeyMonitor() {
@@ -158,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: - Status Item Quick Copy Menu
+    // MARK: - Status Item Trigger
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         guard let event = NSApp.currentEvent else {
@@ -167,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
-            showContextMenu()
+            toggleQuickMenu()
         } else {
             showQuickMenuOrPanel()
         }
@@ -176,232 +236,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showQuickMenuOrPanel() {
         switch store.settings.menuBarClickBehavior {
         case .quickMenu:
-            showContextMenu()
+            toggleQuickMenu()
         case .fullPanel:
             togglePanel()
         }
     }
 
-    private func showContextMenu() {
-        guard let statusItem else { return }
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-
-        let pinnedItems = store.items.filter { $0.isPinned }
-        let recentLimit = max(1, store.settings.quickMenuItemLimit)
-        let recentItems = Array(store.items.filter { !$0.isPinned }.prefix(recentLimit))
-
-        let willAutoPaste = store.settings.autoPasteOnSelect && PasteHelper.isAccessibilityGranted(prompt: false)
-        let headerTitle = willAutoPaste ? "Recent Copies — Click to Paste" : "Recent Copies — Click to Copy"
-
-        if store.items.isEmpty {
-            let emptyItem = NSMenuItem(title: "No copied items yet (press ⌘C)", action: nil, keyEquivalent: "")
-            emptyItem.isEnabled = false
-            menu.addItem(emptyItem)
-        } else {
-            if !pinnedItems.isEmpty {
-                menu.addItem(makeSectionHeader("Pinned"))
-                for item in pinnedItems.prefix(8) {
-                    menu.addItem(makeClipMenuItem(item, keyEquivalent: ""))
-                }
-                if !recentItems.isEmpty {
-                    menu.addItem(.separator())
-                }
-            }
-
-            if !recentItems.isEmpty {
-                menu.addItem(makeSectionHeader(headerTitle))
-                for (index, item) in recentItems.enumerated() {
-                    let shortcut = index < 9 ? "\(index + 1)" : ""
-                    menu.addItem(makeClipMenuItem(item, keyEquivalent: shortcut))
-                }
-            }
-        }
-
-        menu.addItem(.separator())
-
-        let openItem = NSMenuItem(
-            title: "Open Full ClipShelf… (\(store.settings.hotkeyPreset.displayLabel))",
-            action: #selector(menuOpenPanel),
-            keyEquivalent: ""
-        )
-        openItem.target = self
-        openItem.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
-        menu.addItem(openItem)
-
-        let pauseItem = NSMenuItem(
-            title: store.isPaused ? "Resume Capture" : "Pause Capture",
-            action: #selector(menuTogglePause),
-            keyEquivalent: ""
-        )
-        pauseItem.target = self
-        pauseItem.image = NSImage(systemSymbolName: store.isPaused ? "play.circle" : "pause.circle", accessibilityDescription: nil)
-        menu.addItem(pauseItem)
-
-        let clearItem = NSMenuItem(
-            title: "Clear Unpinned History (\(store.unpinnedCount))",
-            action: #selector(menuClearUnpinned),
-            keyEquivalent: ""
-        )
-        clearItem.target = self
-        clearItem.isEnabled = store.unpinnedCount > 0
-        clearItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
-        menu.addItem(clearItem)
-
-        let settingsItem = NSMenuItem(
-            title: "Settings…",
-            action: #selector(menuOpenSettings),
-            keyEquivalent: ","
-        )
-        settingsItem.target = self
-        settingsItem.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
-        menu.addItem(settingsItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(
-            title: "Quit ClipShelf",
-            action: #selector(menuQuit),
-            keyEquivalent: "q"
-        )
-        quitItem.target = self
-        menu.addItem(quitItem)
-
-        statusItem.menu = menu
-        statusItem.button?.performClick(nil)
-        statusItem.menu = nil
-    }
-
-    private func makeSectionHeader(_ title: String) -> NSMenuItem {
-        if #available(macOS 14.0, *) {
-            return .sectionHeader(title: title)
-        } else {
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            return item
-        }
-    }
-
-    private func makeClipMenuItem(_ item: ClipItem, keyEquivalent: String) -> NSMenuItem {
-        let rawTitle = item.previewTitle
-        let maxLen = 50
-        let displayTitle: String
-        if rawTitle.count > maxLen {
-            displayTitle = String(rawTitle.prefix(maxLen - 1)) + "…"
-        } else {
-            displayTitle = rawTitle
-        }
-
-        let menuItem = NSMenuItem(
-            title: displayTitle,
-            action: #selector(menuCopyClip(_:)),
-            keyEquivalent: keyEquivalent
-        )
-        menuItem.target = self
-        menuItem.representedObject = item.id
-        if !keyEquivalent.isEmpty {
-            menuItem.keyEquivalentModifierMask = []
-        }
-
-        // Attach thumbnail for images, or clean semantic SF Symbol for text/links/categories
-        if item.isImage, let img = store.image(for: item) {
-            menuItem.image = makeMenuThumbnail(for: img)
-        } else if item.isPinned {
-            menuItem.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned")
-        } else if let cat = store.category(for: item.categoryID) {
-            menuItem.image = NSImage(systemSymbolName: cat.symbolName, accessibilityDescription: cat.name)
-        } else if item.isRichText {
-            menuItem.image = NSImage(systemSymbolName: "textformat", accessibilityDescription: "Formatted text")
-        } else if item.isLink {
-            menuItem.image = NSImage(systemSymbolName: "link", accessibilityDescription: "Link")
-        } else {
-            menuItem.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: "Text")
-        }
-
-        // Build subtle subtitle (macOS 14.4+)
-        var metaParts: [String] = []
-        if let cat = store.category(for: item.categoryID) {
-            metaParts.append(cat.name)
-        }
-        if item.isRichText && !item.isImage {
-            metaParts.append("Formatted")
-        }
-        if let dims = item.formattedImageDimensions, item.isImage {
-            metaParts.append(dims)
-        }
-        if store.settings.showSourceApp, let app = item.sourceAppName, !app.isEmpty {
-            metaParts.append(app)
-        }
-        if #available(macOS 14.4, *), !metaParts.isEmpty {
-            menuItem.subtitle = metaParts.joined(separator: " · ")
-        }
-
-        // Tooltip shows fuller text preview on hover
-        if !item.isImage {
-            let fullPreview = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let clipped = fullPreview.count > 300 ? String(fullPreview.prefix(299)) + "…" : fullPreview
-            menuItem.toolTip = clipped
-        }
-
-        return menuItem
-    }
-
-    private func makeMenuThumbnail(for image: NSImage) -> NSImage {
-        let targetSize = NSSize(width: 28, height: 20)
-        let thumb = NSImage(size: targetSize)
-        thumb.lockFocus()
-        NSGraphicsContext.current?.imageInterpolation = .high
-        let rect = NSRect(origin: .zero, size: targetSize)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
-        path.addClip()
-
-        let srcSize = image.size
-        if srcSize.width > 0 && srcSize.height > 0 {
-            let scale = max(targetSize.width / srcSize.width, targetSize.height / srcSize.height)
-            let drawW = srcSize.width * scale
-            let drawH = srcSize.height * scale
-            let drawRect = NSRect(
-                x: (targetSize.width - drawW) / 2,
-                y: (targetSize.height - drawH) / 2,
-                width: drawW,
-                height: drawH
-            )
-            image.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-        }
-        thumb.unlockFocus()
-        thumb.isTemplate = false
-        return thumb
-    }
-
-    @objc private func menuCopyClip(_ sender: NSMenuItem) {
-        guard let itemID = sender.representedObject as? UUID,
-              let item = store.items.first(where: { $0.id == itemID }) else {
-            return
-        }
-
-        let optionHeld = NSApp.currentEvent?.modifierFlags.contains(.option) == true
-        let shouldAutoPaste = store.settings.autoPasteOnSelect && PasteHelper.isAccessibilityGranted(prompt: false)
-
-        store.copyToPasteboard(item, asPlainText: optionHeld, playFeedback: true)
-
-        if shouldAutoPaste {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                PasteHelper.simulatePaste()
-            }
-        }
-    }
-
-    @objc private func menuOpenPanel() { showPanel() }
-    @objc private func menuTogglePause() { store.isPaused.toggle() }
-    @objc private func menuClearUnpinned() { store.clearUnpinned() }
-    @objc private func menuOpenSettings() { openSettingsWindow() }
-    @objc private func menuQuit() { NSApp.terminate(nil) }
-
     private func updateStatusIcon(isPaused: Bool) {
         guard let button = statusItem?.button else { return }
         button.alphaValue = isPaused ? 0.45 : 1.0
         if isPaused {
-            button.toolTip = "ClipShelf (Paused) — Click for quick copy menu"
+            button.toolTip = "ClipShelf (Paused) — Click for quick copy"
         } else if store.settings.menuBarClickBehavior == .quickMenu {
             button.toolTip = "ClipShelf — Click for quick copy · \(store.settings.hotkeyPreset.displayLabel) for full panel"
         } else {
@@ -409,7 +254,173 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: - Panel Lifecycle & Animations
+    // MARK: - Animated Quick Copy Dropdown
+
+    private func toggleQuickMenu() {
+        if quickMenuPanel?.isVisible == true && !isAnimatingQuickMenuClose {
+            hideQuickMenu()
+        } else {
+            hidePanel(animated: false)
+            showQuickMenu()
+        }
+    }
+
+    private func currentQuickMenuItems() -> [ClipItem] {
+        let pinned = Array(store.items.filter { $0.isPinned }.prefix(6))
+        let recent = Array(store.items.filter { !$0.isPinned }.prefix(max(1, store.settings.quickMenuItemLimit)))
+        return pinned + recent
+    }
+
+    private func computeQuickMenuHeight() -> CGFloat {
+        let pinnedCount = min(6, store.items.filter { $0.isPinned }.count)
+        let recentCount = min(max(1, store.settings.quickMenuItemLimit), store.items.filter { !$0.isPinned }.count)
+        if pinnedCount == 0 && recentCount == 0 {
+            return 224
+        }
+        let headerAndFooter: CGFloat = 88
+        let sectionHeaders: CGFloat = (pinnedCount > 0 ? 22 : 0) + (recentCount > 0 ? 26 : 0)
+        let rowsHeight = CGFloat(pinnedCount + recentCount) * 51
+        return min(504, max(210, headerAndFooter + sectionHeaders + rowsHeight))
+    }
+
+    private func showQuickMenu() {
+        guard let menuPanel = quickMenuPanel else { return }
+        isAnimatingQuickMenuClose = false
+
+        if let frontApp = NSWorkspace.shared.frontmostApplication,
+           frontApp.bundleIdentifier != Bundle.main.bundleIdentifier {
+            previousApp = frontApp
+        }
+
+        let items = currentQuickMenuItems()
+        quickMenuViewModel.prepareForOpen(firstItemID: items.first?.id)
+
+        let targetHeight = computeQuickMenuHeight()
+        let targetOrigin = preferredQuickMenuOrigin(width: DesignMetrics.quickMenuWidth, height: targetHeight)
+        let targetFrame = NSRect(x: targetOrigin.x, y: targetOrigin.y, width: DesignMetrics.quickMenuWidth, height: targetHeight)
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            menuPanel.setFrame(targetFrame, display: true)
+            menuPanel.alphaValue = 1.0
+            NSApp.activate(ignoringOtherApps: true)
+            menuPanel.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        // Crisp dropdown slide from beneath the menu bar clipboard icon
+        let startFrame = NSRect(
+            x: targetOrigin.x,
+            y: targetOrigin.y + 12,
+            width: DesignMetrics.quickMenuWidth,
+            height: targetHeight
+        )
+        menuPanel.setFrame(startFrame, display: true)
+        menuPanel.alphaValue = 0.0
+        NSApp.activate(ignoringOtherApps: true)
+        menuPanel.makeKeyAndOrderFront(nil)
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.24
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+            menuPanel.animator().alphaValue = 1.0
+            menuPanel.animator().setFrame(targetFrame, display: true)
+        }
+    }
+
+    private func hideQuickMenu(animated: Bool = true) {
+        guard let menuPanel = quickMenuPanel, menuPanel.isVisible, !isAnimatingQuickMenuClose else { return }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        guard animated && !reduceMotion else {
+            menuPanel.orderOut(nil)
+            menuPanel.alphaValue = 1.0
+            return
+        }
+
+        isAnimatingQuickMenuClose = true
+        let startFrame = menuPanel.frame
+        let endFrame = NSRect(x: startFrame.minX, y: startFrame.minY + 10, width: startFrame.width, height: startFrame.height)
+
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.15
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            menuPanel.animator().alphaValue = 0.0
+            menuPanel.animator().setFrame(endFrame, display: true)
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isAnimatingQuickMenuClose else { return }
+                menuPanel.orderOut(nil)
+                menuPanel.setFrame(startFrame, display: false)
+                menuPanel.alphaValue = 1.0
+                self.isAnimatingQuickMenuClose = false
+            }
+        })
+    }
+
+    private func preferredQuickMenuOrigin(width: CGFloat, height: CGFloat) -> NSPoint {
+        if let button = statusItem?.button, let buttonWindow = button.window {
+            let screenRect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+            let screen = NSScreen.screens.first(where: { $0.frame.intersects(screenRect) }) ?? NSScreen.main
+            var x = round(screenRect.midX - (width / 2))
+            let y = round(screenRect.minY - height - 6)
+            if let visible = screen?.visibleFrame {
+                x = max(visible.minX + 8, min(visible.maxX - width - 8, x))
+                return NSPoint(x: x, y: max(visible.minY + 8, y))
+            }
+            return NSPoint(x: x, y: y)
+        }
+
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
+        if let visible = screen?.visibleFrame {
+            return NSPoint(x: round(visible.maxX - width - 16), y: round(visible.maxY - height - 8))
+        }
+        return NSPoint(x: 400, y: 400)
+    }
+
+    private func handleQuickMenuSelection(_ item: ClipItem, asPlainText: Bool) {
+        let shouldAutoPaste = store.settings.autoPasteOnSelect && PasteHelper.isAccessibilityGranted(prompt: false)
+        let targetApp = previousApp
+
+        withAnimation(.spring(response: 0.20, dampingFraction: 0.72)) {
+            quickMenuViewModel.pressedItemID = item.id
+            quickMenuViewModel.copiedItemID = item.id
+        }
+
+        store.copyToPasteboard(item, asPlainText: asPlainText, playFeedback: true)
+
+        if store.settings.showNotchGlow {
+            let thumb = item.isImage ? store.image(for: item) : nil
+            notchGlow.show(
+                item: item,
+                thumbnail: thumb,
+                overrideStyle: .copiedFromMenu,
+                titleOverride: shouldAutoPaste ? "Pasted" : (asPlainText ? "Copied Plain" : "Copied")
+            )
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            guard let self else { return }
+            self.quickMenuViewModel.pressedItemID = nil
+            self.hideQuickMenu(animated: true)
+
+            if shouldAutoPaste {
+                if let targetApp {
+                    if #available(macOS 14.0, *) {
+                        targetApp.activate()
+                    } else {
+                        targetApp.activate(options: [.activateIgnoringOtherApps])
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                    PasteHelper.simulatePaste()
+                }
+            }
+        }
+    }
+
+    // MARK: - Full Floating Panel Lifecycle & Animations
 
     private func togglePanel() {
         if panel?.isVisible == true && !isAnimatingClose {
@@ -446,14 +457,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let startOrigin = NSPoint(x: targetOrigin.x, y: targetOrigin.y + 10)
+        let startOrigin = NSPoint(x: targetOrigin.x, y: targetOrigin.y + 12)
         panel.setFrameOrigin(startOrigin)
         panel.alphaValue = 0.0
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
 
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.22
+            context.duration = 0.24
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
             panel.animator().alphaValue = 1.0
             panel.animator().setFrameOrigin(targetOrigin)
@@ -514,11 +525,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.copyToPasteboard(item, asPlainText: asPlainText, playFeedback: !shouldAutoPaste)
         let targetApp = previousApp
 
+        if store.settings.showNotchGlow {
+            let thumb = item.isImage ? store.image(for: item) : nil
+            notchGlow.show(
+                item: item,
+                thumbnail: thumb,
+                overrideStyle: .copiedFromMenu,
+                titleOverride: shouldAutoPaste ? "Pasted" : "Copied"
+            )
+        }
+
         hidePanel(animated: false)
 
-        guard shouldAutoPaste else {
-            return
-        }
+        guard shouldAutoPaste else { return }
 
         if let targetApp {
             if #available(macOS 14.0, *) {
@@ -535,6 +554,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func selectAndCopyOnly(_ item: ClipItem, asPlainText: Bool) {
         store.copyToPasteboard(item, asPlainText: asPlainText, playFeedback: true)
+        if store.settings.showNotchGlow {
+            let thumb = item.isImage ? store.image(for: item) : nil
+            notchGlow.show(item: item, thumbnail: thumb, overrideStyle: .copiedFromMenu, titleOverride: "Copied")
+        }
         hidePanel(animated: false)
     }
 
@@ -548,12 +571,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let hostingController = NSHostingController(rootView: SettingsView(store: store, viewModel: settingsViewModel))
+        let hostingController = NSHostingController(rootView: SettingsView(
+            store: store,
+            viewModel: settingsViewModel,
+            onTestGlow: { [weak self] in
+                self?.notchGlow.show(
+                    title: "Dynamic Island Ready",
+                    preview: "Glowing aura triggers whenever you copy",
+                    style: .richText,
+                    thumbnail: nil
+                )
+            }
+        ))
         let window = NSWindow(contentViewController: hostingController)
         window.title = "ClipShelf Settings"
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
-        window.setContentSize(NSSize(width: 528, height: 476))
+        window.setContentSize(NSSize(width: 528, height: 500))
         window.center()
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -566,6 +600,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Keyboard Navigation
 
     private func handleLocalKeyDown(_ event: NSEvent) -> NSEvent? {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+        // 1. Handle animated Quick Copy dropdown keys
+        if let menuPanel = quickMenuPanel, menuPanel.isVisible, !isAnimatingQuickMenuClose, event.window == menuPanel {
+            let items = currentQuickMenuItems()
+            let activeItem = items.first(where: { $0.id == quickMenuViewModel.activeItemID }) ?? items.first
+
+            if event.keyCode == 53 { // Esc
+                hideQuickMenu()
+                return nil
+            }
+            if event.keyCode == 125 && flags.isEmpty { // Down
+                withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                    quickMenuViewModel.moveSelection(delta: 1, in: items)
+                }
+                return nil
+            }
+            if event.keyCode == 126 && flags.isEmpty { // Up
+                withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                    quickMenuViewModel.moveSelection(delta: -1, in: items)
+                }
+                return nil
+            }
+            if event.keyCode == 36 || event.keyCode == 76 { // Return
+                if let item = activeItem {
+                    handleQuickMenuSelection(item, asPlainText: flags == .option)
+                }
+                return nil
+            }
+            if flags.isEmpty, let chars = event.charactersIgnoringModifiers, let digit = Int(chars), (1...9).contains(digit) {
+                let recent = Array(store.items.filter { !$0.isPinned }.prefix(max(1, store.settings.quickMenuItemLimit)))
+                let idx = digit - 1
+                if idx < recent.count {
+                    handleQuickMenuSelection(recent[idx], asPlainText: false)
+                }
+                return nil
+            }
+            if flags == .command && event.charactersIgnoringModifiers == "," {
+                hideQuickMenu(animated: false)
+                openSettingsWindow()
+                return nil
+            }
+            return event
+        }
+
+        // 2. Handle full floating panel keys
         guard let panel, panel.isVisible, !isAnimatingClose, event.window == panel else {
             return event
         }
@@ -574,7 +654,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return event
         }
 
-        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let visibleItems = store.filteredItems(
             search: viewModel.searchText,
             filter: viewModel.selectedFilter,
@@ -587,7 +666,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return visibleItems.first
         }()
 
-        // Escape
         if event.keyCode == 53 {
             if !viewModel.searchText.isEmpty {
                 viewModel.searchText = ""
@@ -597,19 +675,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return nil
         }
 
-        // Down arrow
         if event.keyCode == 125 && flags.isEmpty {
-            viewModel.moveSelection(delta: 1, in: visibleItems)
+            withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                viewModel.moveSelection(delta: 1, in: visibleItems)
+            }
             return nil
         }
 
-        // Up arrow
         if event.keyCode == 126 && flags.isEmpty {
-            viewModel.moveSelection(delta: -1, in: visibleItems)
+            withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                viewModel.moveSelection(delta: -1, in: visibleItems)
+            }
             return nil
         }
 
-        // Return / Keypad Enter
         if event.keyCode == 36 || event.keyCode == 76 {
             if let item = currentItem {
                 if flags == .shift {
@@ -625,7 +704,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return nil
         }
 
-        // Command shortcuts
         if flags == .command {
             let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
@@ -640,7 +718,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch key {
             case "p":
                 if let item = currentItem {
-                    store.togglePin(item)
+                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                        store.togglePin(item)
+                    }
                 }
                 return nil
             case "e":
@@ -661,7 +741,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             if event.keyCode == 51 {
                 if let item = currentItem {
-                    store.delete(item)
+                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                        store.delete(item)
+                    }
                 }
                 return nil
             }
@@ -674,7 +756,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         guard let resigningWindow = notification.object as? NSWindow else { return }
-        if resigningWindow === panel, !viewModel.isPresentingModalSheet {
+        if resigningWindow === quickMenuPanel {
+            hideQuickMenu()
+        } else if resigningWindow === panel, !viewModel.isPresentingModalSheet {
             hidePanel()
         }
     }

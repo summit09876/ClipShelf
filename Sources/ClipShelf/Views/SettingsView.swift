@@ -16,6 +16,7 @@ final class SettingsViewModel: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var store: ClipboardStore
     @ObservedObject var viewModel: SettingsViewModel
+    var onTestGlow: (() -> Void)? = nil
 
     var body: some View {
         TabView {
@@ -108,6 +109,22 @@ struct SettingsView: View {
                 Text("Right-click the menu bar icon anytime for the Quick Copy Menu. Hold Option (⌥) while clicking a styled clip to copy plain text.")
                     .font(.caption)
                     .foregroundColor(.secondary)
+            }
+
+            Section("Dynamic Island Glow") {
+                HStack {
+                    Toggle("Glow around notch / top edge when copying", isOn: $store.settings.showNotchGlow)
+                    Spacer()
+                    if let onTestGlow {
+                        Button {
+                            onTestGlow()
+                        } label: {
+                            Label("Test Glow", systemImage: "sparkles")
+                        }
+                        .clipGlassButton()
+                        .controlSize(.small)
+                    }
+                }
             }
 
             Section {

@@ -351,6 +351,7 @@ struct AppSettings: Codable, Equatable {
     var maxImageMegabytes: Int = 20
     var menuBarClickBehavior: MenuBarClickBehavior = .quickMenu
     var quickMenuItemLimit: Int = 12
+    var showNotchGlow: Bool = true
 
     static let historyLimitOptions: [Int] = [50, 100, 200, 500, 1000]
     static let imageLimitOptions: [Int] = [5, 10, 20, 50]
@@ -372,5 +373,6 @@ struct AppSettings: Codable, Equatable {
         self.maxImageMegabytes = try c.decodeIfPresent(Int.self, forKey: .maxImageMegabytes) ?? 20
         self.menuBarClickBehavior = try c.decodeIfPresent(MenuBarClickBehavior.self, forKey: .menuBarClickBehavior) ?? .quickMenu
         self.quickMenuItemLimit = try c.decodeIfPresent(Int.self, forKey: .quickMenuItemLimit) ?? 12
+        self.showNotchGlow = try c.decodeIfPresent(Bool.self, forKey: .showNotchGlow) ?? true
     }
 }

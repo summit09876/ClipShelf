@@ -15,6 +15,7 @@ final class PanelViewModel: ObservableObject {
     @Published var focusSearchTrigger: Int = 0
     @Published var accessibilityGranted: Bool = PasteHelper.isAccessibilityGranted(prompt: false)
     @Published var openAnimationCounter: Int = 0
+    @Published var listRowsRevealed: Bool = false
 
     var isPresentingModalSheet: Bool {
         editingDraft != nil || newCategoryDraft != nil
@@ -30,6 +31,7 @@ final class PanelViewModel: ObservableObject {
             selectedItemID = first.id
         }
         hoveredItemID = nil
+        listRowsRevealed = false
         focusSearchTrigger += 1
         openAnimationCounter += 1
     }
@@ -68,6 +70,7 @@ struct ClipboardPanelView: View {
     @FocusState private var isSearchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var filterNamespace
+    @Namespace private var rowHighlightNamespace
 
     private static let relativeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -144,6 +147,24 @@ struct ClipboardPanelView: View {
         .onChange(of: viewModel.focusSearchTrigger) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 isSearchFocused = true
+            }
+        }
+        .onAppear {
+            if reduceMotion {
+                viewModel.listRowsRevealed = true
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                    viewModel.listRowsRevealed = true
+                }
+            }
+        }
+        .onChange(of: viewModel.openAnimationCounter) { _ in
+            if reduceMotion {
+                viewModel.listRowsRevealed = true
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                    viewModel.listRowsRevealed = true
+                }
             }
         }
         .onChange(of: viewModel.searchText) { _ in
@@ -491,6 +512,7 @@ struct ClipboardPanelView: View {
                                     isHovered: viewModel.hoveredItemID == item.id,
                                     showSourceApp: store.settings.showSourceApp,
                                     relativeTime: Self.relativeFormatter.localizedString(for: item.copiedAt, relativeTo: Date()),
+                                    highlightNamespace: rowHighlightNamespace,
                                     reduceMotion: reduceMotion,
                                     onHoverChange: { hovering in
                                         if hovering {
@@ -523,7 +545,11 @@ struct ClipboardPanelView: View {
                                     rowContextMenu(for: item)
                                 }
                                 .id(item.id)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
+                                .opacity((viewModel.listRowsRevealed || reduceMotion) ? 1.0 : 0.0)
+                                .offset(y: (viewModel.listRowsRevealed || reduceMotion) ? 0 : -8)
+                                .scaleEffect((viewModel.listRowsRevealed || reduceMotion) ? 1.0 : 0.97)
+                                .animation(DesignMetrics.cascadeSpring(index: index, reduceMotion: reduceMotion), value: viewModel.listRowsRevealed)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96)).combined(with: .move(edge: .top)))
                             }
                         }
                         .padding(9)
@@ -1053,6 +1079,7 @@ private struct ClipRowView: View {
     let isHovered: Bool
     let showSourceApp: Bool
     let relativeTime: String
+    let highlightNamespace: Namespace.ID
     let reduceMotion: Bool
     let onHoverChange: (Bool) -> Void
     let onSelect: () -> Void
@@ -1173,11 +1200,21 @@ private struct ClipRowView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: DesignMetrics.rowCornerRadius, style: .continuous)
-                .fill(isSelected ? Color.accentColor : (isHovered ? Color.primary.opacity(0.07) : Color.clear))
-        )
-        .scaleEffect(isHovered && !isSelected && !reduceMotion ? 1.008 : 1.0)
+        .background {
+            ZStack {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: DesignMetrics.rowCornerRadius, style: .continuous)
+                        .fill(Color.accentColor)
+                        .shadow(color: Color.accentColor.opacity(0.28), radius: 6, y: 2)
+                        .matchedGeometryEffect(id: "panelRowHighlight", in: highlightNamespace)
+                } else if isHovered {
+                    RoundedRectangle(cornerRadius: DesignMetrics.rowCornerRadius, style: .continuous)
+                        .fill(Color.primary.opacity(0.07))
+                }
+            }
+        }
+        .scaleEffect(isHovered && !isSelected && !reduceMotion ? 1.01 : 1.0)
+        .offset(x: isHovered && !isSelected && !reduceMotion ? 2 : 0)
         .contentShape(Rectangle())
         .animation(DesignMetrics.gentleEase(reduceMotion: reduceMotion), value: isHovered)
         .onHover { hovering in

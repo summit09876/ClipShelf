@@ -38,6 +38,7 @@ final class ClipboardStore: ObservableObject {
 
     var onHotkeyPresetChanged: ((HotkeyPreset) -> Void)?
     var onLaunchAtLoginChanged: ((Bool) -> Void)?
+    var onClipCaptured: ((ClipItem) -> Void)?
 
     private let pasteboard = NSPasteboard.general
     private var lastObservedChangeCount: Int
@@ -338,6 +339,11 @@ final class ClipboardStore: ObservableObject {
             if let sourceAppName, !sourceAppName.isEmpty { existing.sourceAppName = sourceAppName }
             if let sourceBundleID, !sourceBundleID.isEmpty { existing.sourceBundleID = sourceBundleID }
             items.insert(existing, at: 0)
+            sortItems()
+            let removed = trimHistory()
+            cleanupMedia(for: removed)
+            scheduleSave()
+            onClipCaptured?(existing)
         } else {
             let itemID = UUID()
             var rtfFilename: String?
@@ -382,12 +388,12 @@ final class ClipboardStore: ObservableObject {
                 finalItem.categoryID = suggestedCategoryID(for: tempItem)
             }
             items.insert(finalItem, at: 0)
+            sortItems()
+            let removed = trimHistory()
+            cleanupMedia(for: removed)
+            scheduleSave()
+            onClipCaptured?(finalItem)
         }
-
-        sortItems()
-        let removed = trimHistory()
-        cleanupMedia(for: removed)
-        scheduleSave()
     }
 
     private func addOrPromoteImage(
@@ -407,6 +413,11 @@ final class ClipboardStore: ObservableObject {
             if let sourceAppName, !sourceAppName.isEmpty { existing.sourceAppName = sourceAppName }
             if let sourceBundleID, !sourceBundleID.isEmpty { existing.sourceBundleID = sourceBundleID }
             items.insert(existing, at: 0)
+            sortItems()
+            let removed = trimHistory()
+            cleanupMedia(for: removed)
+            scheduleSave()
+            onClipCaptured?(existing)
         } else {
             ensureMediaDirectoryExists()
             let itemID = UUID()
@@ -445,12 +456,12 @@ final class ClipboardStore: ObservableObject {
                 contentHash: hash
             )
             items.insert(newItem, at: 0)
+            sortItems()
+            let removed = trimHistory()
+            cleanupMedia(for: removed)
+            scheduleSave()
+            onClipCaptured?(newItem)
         }
-
-        sortItems()
-        let removed = trimHistory()
-        cleanupMedia(for: removed)
-        scheduleSave()
     }
 
     private func suggestedCategoryID(for item: ClipItem) -> String? {

@@ -32,16 +32,24 @@ enum DesignMetrics {
 
     static let panelWidth: CGFloat = 840
     static let panelHeight: CGFloat = 556
+    static let quickMenuWidth: CGFloat = 352
+    static var quickMenuCornerRadius: CGFloat { usesLiquidGlass ? 20 : 14 }
     static var panelCornerRadius: CGFloat { usesLiquidGlass ? 24 : 16 }
     static var cardCornerRadius: CGFloat { usesLiquidGlass ? 14 : 10 }
     static var rowCornerRadius: CGFloat { usesLiquidGlass ? 10 : 8 }
 
     static func snappySpring(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)
     }
 
     static func morphSpring(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78)
+        reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.76)
+    }
+
+    static func cascadeSpring(index: Int, reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        let delay = min(Double(index) * 0.024, 0.22)
+        return .spring(response: 0.34, dampingFraction: 0.78).delay(delay)
     }
 
     static func gentleEase(reduceMotion: Bool) -> Animation? {

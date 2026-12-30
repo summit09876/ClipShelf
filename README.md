@@ -4,10 +4,13 @@ A lightweight, native macOS menu bar clipboard manager written in **Swift** and 
 
 ## Highlights
 
-- **1-Click Quick Copy Menu Bar Dropdown**
-  - Click the top menu bar clipboard icon to immediately see your **Pinned** and **latest copied clips** (with miniature image thumbnails, category/app subtitles, hover previews, and `1`–`9` single-key quick copy).
-  - Click any clip to copy (or auto-paste) straight from the menu — no need to open the full window. Hold **`⌥`** while clicking a styled clip to copy plain text.
-  - Switch between **Quick Copy Menu** (default) and **Full ClipShelf Panel** (plus how many recent clips appear: 5–20) inside **Settings → General**. Press **`⇧⌘V`** anytime for the full searchable panel.
+- **Animated Quick Copy Dropdown + PasteNow-Style List Motion**
+  - Click the top menu bar clipboard icon to drop down a smooth, spring-animated Liquid Glass card list of your **Pinned** and **latest copied clips** (with miniature image thumbnails, category/app badges, hover pin buttons, and `1`–`9` single-key copy).
+  - **PasteNow-inspired choreography:** staggered waterfall row entrance, magnetic sliding highlight pill across both the Quick Copy dropdown and full panel, tactile press bounce, and emerald checkmark copy flash.
+  - Hold **`⌥`** while clicking a styled clip to copy plain text. Switch between **Quick Copy Menu** and **Full ClipShelf Panel** anytime in **Settings → General**.
+- **Dynamic Island / Notch Glow on Copy**
+  - Detects MacBook notch geometry automatically (and centers neatly at the top edge on non-notched displays).
+  - Every copy expands a sleek obsidian Dynamic Island pill from the notch with a rotating iridescent glow (cyan/blue for text, purple/magenta for styled text, pink/orange for images, emerald checkmark when grabbed from Quick Copy). Click-through (`ignoresMouseEvents`), non-activating, Reduce Motion aware, and testable via **Settings → General → Test Glow**.
 - **Images + Rich Text Fidelity (Exact Font, Color & Styling)**
   - **Images:** Automatically captures copied screenshots, browser images, Preview/Figma copies, and copied image files as lossless PNGs under `~/Library/Application Support/ClipShelf/Media/`. Shows thumbnails in the list and full aspect-fit previews with pixel dimensions, file size, **Open in Preview**, and **Save Image As…**. Restores both `.png` and `.tiff` when pasting so images work across apps.
   - **Styled / Rich Text:** Captures `.rtf`, `.rtfd`, and `.html` alongside plain text. Renders the **exact copied font family, size, text color, highlight background, bold/italic, underline, and links** inside an AppKit `NSTextView` preview pane, and restores full formatting on paste — or press **`⌥↩`** to paste plain text anytime.
