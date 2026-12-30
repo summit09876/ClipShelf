@@ -131,7 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
-        let initialRect = NSRect(x: 0, y: 0, width: DesignMetrics.quickMenuWidth, height: 616)
+        let initialRect = NSRect(x: 0, y: 0, width: DesignMetrics.quickMenuWidth, height: DesignMetrics.quickMenuHeight)
         let hostingView = NSHostingView(rootView: contentView)
         hostingView.sizingOptions = []
         hostingView.frame = initialRect
@@ -271,7 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func computeQuickMenuHeight() -> CGFloat {
-        return 616
+        return DesignMetrics.quickMenuHeight
     }
 
     private func showQuickMenu() {

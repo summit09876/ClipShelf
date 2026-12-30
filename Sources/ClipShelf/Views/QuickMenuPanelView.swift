@@ -22,6 +22,8 @@ final class QuickMenuViewModel: ObservableObject {
     @Published var copiedItemID: UUID?
     @Published var openSessionID: Int = 0
     @Published var focusSearchTrigger: Int = 0
+    @Published var scrollRequestID: UUID?
+    @Published var scrollRequestToken: Int = 0
     @Published var newCategoryDraft: CategoryEditorDraft?
     @Published var editingDraft: ClipEditDraft?
 
@@ -66,11 +68,17 @@ final class QuickMenuViewModel: ObservableObject {
         }
         guard let currentID = activeItemID,
               let index = items.firstIndex(where: { $0.id == currentID }) else {
-            activeItemID = items.first?.id
+            let firstID = items.first?.id
+            activeItemID = firstID
+            scrollRequestID = firstID
+            scrollRequestToken += 1
             return
         }
         let nextIndex = max(0, min(items.count - 1, index + delta))
-        activeItemID = items[nextIndex].id
+        let nextID = items[nextIndex].id
+        activeItemID = nextID
+        scrollRequestID = nextID
+        scrollRequestToken += 1
     }
 }
 
@@ -88,8 +96,8 @@ struct QuickMenuPanelView: View {
     @Namespace private var tabNamespace
 
     private let columns: [GridItem] = [
-        GridItem(.flexible(minimum: 150), spacing: 11),
-        GridItem(.flexible(minimum: 150), spacing: 11)
+        GridItem(.flexible(minimum: 160), spacing: 10),
+        GridItem(.flexible(minimum: 160), spacing: 10)
     ]
 
     private static let timeFormatter: DateFormatter = {
@@ -137,9 +145,9 @@ struct QuickMenuPanelView: View {
                             }
                         }
                         .clipSoftScrollEdge()
-                        .onChange(of: viewModel.activeItemID) { newID in
-                            if let newID {
-                                proxy.scrollTo(newID, anchor: .center)
+                        .onChange(of: viewModel.scrollRequestToken) { _ in
+                            if let targetID = viewModel.scrollRequestID {
+                                proxy.scrollTo(targetID, anchor: .center)
                             }
                         }
                     }
@@ -149,7 +157,7 @@ struct QuickMenuPanelView: View {
                 bottomBar
             }
         }
-        .frame(width: DesignMetrics.quickMenuWidth, height: 616)
+        .frame(width: DesignMetrics.quickMenuWidth, height: DesignMetrics.quickMenuHeight)
         .clipShape(RoundedRectangle(cornerRadius: DesignMetrics.quickMenuCornerRadius, style: .continuous))
         .clipSpecularBorder(cornerRadius: DesignMetrics.quickMenuCornerRadius)
         .onChange(of: viewModel.focusSearchTrigger) { _ in
@@ -193,7 +201,7 @@ struct QuickMenuPanelView: View {
     // MARK: - Grid Layout (All Tab Only)
 
     private var gridContent: some View {
-        LazyVGrid(columns: columns, spacing: 11) {
+        LazyVGrid(columns: columns, spacing: 10) {
             ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
                 PasteNowGridCardView(
                     item: item,
@@ -226,7 +234,7 @@ struct QuickMenuPanelView: View {
                 .id(item.id)
             }
         }
-        .padding(12)
+        .padding(10)
         .transition(.opacity)
     }
 
@@ -277,10 +285,10 @@ struct QuickMenuPanelView: View {
                 viewModel.isPinnedOpen.toggle()
             } label: {
                 Image(systemName: viewModel.isPinnedOpen ? "pin.fill" : "pin")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundColor(viewModel.isPinnedOpen ? .purple : .secondary)
                     .rotationEffect(.degrees(viewModel.isPinnedOpen ? 0 : 45))
-                    .frame(width: 26, height: 26)
+                    .frame(width: 30, height: 30)
                     .background(
                         Circle()
                             .fill(viewModel.isPinnedOpen ? Color.purple.opacity(0.16) : Color.clear)
@@ -290,14 +298,14 @@ struct QuickMenuPanelView: View {
             .buttonStyle(.plain)
             .help(viewModel.isPinnedOpen ? "Unpin dropdown (auto-hide on click outside)" : "Keep dropdown open")
 
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundColor(.secondary)
 
                 TextField("Type to Search...", text: $viewModel.searchText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13))
+                    .font(.system(size: 14.5))
                     .focused($isSearchFocused)
 
                 if !viewModel.searchText.isEmpty {
@@ -305,14 +313,14 @@ struct QuickMenuPanelView: View {
                         viewModel.searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 14))
                             .foregroundColor(.secondary)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
             .background(
                 Capsule()
                     .fill(Color(NSColor.textBackgroundColor).opacity(DesignMetrics.usesLiquidGlass ? 0.65 : 0.85))
@@ -324,25 +332,25 @@ struct QuickMenuPanelView: View {
 
             Button(action: onOpenSettings) {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 14.5, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundColor(.secondary)
-                    .frame(width: 26, height: 26)
+                    .frame(width: 30, height: 30)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .help("Settings (⌘,)")
         }
         .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 7)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
     }
 
     // MARK: - Category Tab Strip
 
     private var categoryTabStrip: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     tabPill(title: "All", symbol: nil, isActive: viewModel.selectedTab == .all, tint: .purple) {
                         withAnimation(DesignMetrics.morphSpring(reduceMotion: reduceMotion)) {
                             viewModel.selectedTab = .all
@@ -381,16 +389,16 @@ struct QuickMenuPanelView: View {
                 viewModel.newCategoryDraft = CategoryEditorDraft(existingCategory: nil)
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundColor(.secondary)
-                    .frame(width: 26, height: 26)
+                    .frame(width: 30, height: 30)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .help("Add new category")
         }
         .padding(.horizontal, 12)
-        .padding(.bottom, 7)
+        .padding(.bottom, 8)
     }
 
     private func tabPill(
@@ -401,23 +409,23 @@ struct QuickMenuPanelView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 if let symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(isActive ? tint : .secondary)
                 }
                 if let title {
                     Text(title)
-                        .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
-                        .foregroundColor(isActive ? tint : .primary.opacity(0.76))
+                        .font(.system(size: 13.5, weight: isActive ? .semibold : .medium))
+                        .foregroundColor(isActive ? tint : .primary.opacity(0.78))
                 }
             }
-            .padding(.horizontal, title == nil ? 9 : 11)
-            .padding(.vertical, 4)
+            .padding(.horizontal, title == nil ? 11 : 13)
+            .padding(.vertical, 5.5)
             .background {
                 if isActive {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(tint.opacity(0.18))
                         .matchedGeometryEffect(id: "quickGridTabPill", in: tabNamespace)
                 }
@@ -430,16 +438,16 @@ struct QuickMenuPanelView: View {
     // MARK: - Empty View
 
     private var emptyView: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 11) {
             Image(systemName: store.items.isEmpty ? "doc.on.clipboard" : "magnifyingglass")
-                .font(.system(size: 30, weight: .light))
+                .font(.system(size: 32, weight: .light))
                 .foregroundColor(.secondary.opacity(0.75))
             Text(store.items.isEmpty ? "No copied items yet" : "No matching clips")
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: 14.5, weight: .semibold))
             Text(store.items.isEmpty
                  ? "Copy text, code, links, or images with ⌘C and they'll appear here as cards."
                  : "Try a different search term or switch categories.")
-                .font(.system(size: 11.5))
+                .font(.system(size: 12.5))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 36)
@@ -453,9 +461,9 @@ struct QuickMenuPanelView: View {
         HStack(spacing: 10) {
             Button(action: onOpenFullPanel) {
                 Image(systemName: viewModel.selectedTab.isGridLayout ? "square.grid.2x2" : "list.bullet.rectangle")
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundColor(.secondary)
-                    .frame(width: 26, height: 24)
+                    .frame(width: 28, height: 26)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -466,25 +474,25 @@ struct QuickMenuPanelView: View {
             HStack(spacing: 5) {
                 if store.isPaused {
                     Image(systemName: "pause.circle.fill")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                         .foregroundColor(.orange)
                 }
                 Text("\(visibleItems.count) item\(visibleItems.count == 1 ? "" : "s")")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundColor(store.isPaused ? .orange : .secondary)
                     .clipNumericTransition()
             }
 
             Spacer()
 
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 Button {
                     store.isPaused.toggle()
                 } label: {
                     Image(systemName: store.isPaused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .foregroundColor(store.isPaused ? .orange : .secondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .clipSymbolReplaceTransition()
                 }
                 .buttonStyle(.plain)
@@ -492,16 +500,16 @@ struct QuickMenuPanelView: View {
 
                 Button(action: onQuit) {
                     Image(systemName: "power")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
                 .help("Quit ClipShelf")
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, 7)
     }
 
     // MARK: - Context Menu
@@ -662,7 +670,7 @@ private struct PasteNowListCardView: View {
                     Image(nsImage: thumbnail)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: 42, height: 42)
+                        .frame(width: 46, height: 46)
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -673,30 +681,30 @@ private struct PasteNowListCardView: View {
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 36, height: 36)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 } else {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .fill(Color.accentColor.opacity(0.14))
                         Image(systemName: item.isLink ? "link" : (item.isRichText ? "textformat" : "doc.text"))
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(.accentColor)
                     }
-                    .frame(width: 36, height: 36)
+                    .frame(width: 40, height: 40)
                 }
 
                 // Right: bold title + date, 2-line preview, shortcut badge
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .center, spacing: 6) {
                         if item.isPinned {
                             Image(systemName: "pin.fill")
-                                .font(.system(size: 9.5))
+                                .font(.system(size: 10.5))
                                 .foregroundColor(.orange)
                         }
 
                         Text(primaryTitle)
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 14, weight: .bold))
                             .foregroundColor(isDarkCard ? .white : .primary)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -706,7 +714,7 @@ private struct PasteNowListCardView: View {
                         if isHovered {
                             Button(action: onPin) {
                                 Image(systemName: item.isPinned ? "pin.slash" : "pin")
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(secondaryColor)
                             }
                             .buttonStyle(.plain)
@@ -714,14 +722,14 @@ private struct PasteNowListCardView: View {
                         }
 
                         Text(dateText)
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundColor(secondaryColor)
                     }
 
                     HStack(alignment: .bottom, spacing: 8) {
                         if item.isImage {
                             Text(item.sourceAppName ?? "Copied Image")
-                                .font(.system(size: 11.5))
+                                .font(.system(size: 12.5))
                                 .foregroundColor(secondaryColor)
                                 .lineLimit(1)
                         } else if let richAttributedPreview {
@@ -731,8 +739,8 @@ private struct PasteNowListCardView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
                             Text(item.text.trimmingCharacters(in: .whitespacesAndNewlines))
-                                .font(.system(size: 11.5))
-                                .foregroundColor(isDarkCard ? Color.white.opacity(0.84) : .primary.opacity(0.82))
+                                .font(.system(size: 13))
+                                .foregroundColor(isDarkCard ? Color.white.opacity(0.86) : .primary.opacity(0.84))
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -740,15 +748,15 @@ private struct PasteNowListCardView: View {
 
                         if let shortcutNumber {
                             Text("⌘\(shortcutNumber)")
-                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                .foregroundColor(isDarkCard ? Color.white.opacity(0.88) : .primary.opacity(0.75))
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundColor(isDarkCard ? Color.white.opacity(0.90) : .primary.opacity(0.76))
                                 .fixedSize()
                         }
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
 
             if isCopied {
                 shape.fill(Color.green.opacity(0.18))
@@ -772,7 +780,7 @@ private struct PasteNowListCardView: View {
     }
 }
 
-// MARK: - 2. Square 2-Column Grid Card View (All Tab Only)
+// MARK: - 2. Square 2-Column Grid Card View (All Tab Only — 4 Rows Visible)
 
 private struct PasteNowGridCardView: View {
     let item: ClipItem
@@ -802,12 +810,12 @@ private struct PasteNowGridCardView: View {
 
     private var chromeTextColor: Color {
         if item.isImage { return Color.white.opacity(0.92) }
-        return isDarkCard ? Color.white.opacity(0.72) : Color.primary.opacity(0.45)
+        return isDarkCard ? Color.white.opacity(0.75) : Color.primary.opacity(0.48)
     }
 
     private var shortcutColor: Color {
         if item.isImage { return Color.white.opacity(0.95) }
-        return isDarkCard ? Color.white.opacity(0.90) : Color.primary.opacity(0.72)
+        return isDarkCard ? Color.white.opacity(0.92) : Color.primary.opacity(0.76)
     }
 
     private var borderColor: Color {
@@ -822,7 +830,7 @@ private struct PasteNowGridCardView: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
         ZStack {
             if let thumbnail {
@@ -843,25 +851,25 @@ private struct PasteNowGridCardView: View {
                 Color(NSColor.controlBackgroundColor).opacity(0.70)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
                     if let appIcon {
                         Image(nsImage: appIcon)
                             .resizable()
                             .interpolation(.high)
                             .aspectRatio(contentMode: .fit)
-                            .frame(width: 16, height: 16)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .frame(width: 18, height: 18)
+                            .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
                     } else if let category {
                         Circle()
                             .fill(category.color.swiftUIColor)
-                            .frame(width: 7, height: 7)
+                            .frame(width: 8, height: 8)
                     }
 
                     if item.isPinned || isHovered {
                         Button(action: onPin) {
                             Image(systemName: item.isPinned ? "pin.fill" : "pin")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(item.isPinned ? .orange : chromeTextColor)
                         }
                         .buttonStyle(.plain)
@@ -871,7 +879,7 @@ private struct PasteNowGridCardView: View {
                     Spacer()
 
                     Text(timeText)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(chromeTextColor)
                 }
 
@@ -879,17 +887,17 @@ private struct PasteNowGridCardView: View {
                     Spacer()
                 } else if let richAttributedPreview {
                     Text(richAttributedPreview)
-                        .lineLimit(6)
+                        .lineLimit(4)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
                     Text(item.text.trimmingCharacters(in: .whitespacesAndNewlines))
                         .font(item.looksLikeCode
-                              ? .system(size: 11.5, design: .monospaced)
-                              : .system(size: 12))
-                        .foregroundColor(isDarkCard ? Color.white.opacity(0.92) : .primary.opacity(0.88))
+                              ? .system(size: 12.8, design: .monospaced)
+                              : .system(size: 13.5))
+                        .foregroundColor(isDarkCard ? Color.white.opacity(0.94) : .primary.opacity(0.90))
                         .lineSpacing(1.5)
-                        .lineLimit(6)
+                        .lineLimit(4)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
@@ -897,20 +905,20 @@ private struct PasteNowGridCardView: View {
                 HStack(alignment: .center) {
                     if item.isImage, let dims = item.formattedImageDimensions {
                         Text(dims)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundColor(Color.white.opacity(0.88))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(Color.white.opacity(0.90))
                     } else if let label = item.customLabel, !label.isEmpty {
                         Text(label)
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .semibold))
                             .foregroundColor(chromeTextColor)
                             .lineLimit(1)
                     } else if item.isRichText {
                         Text("Aa")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 11, weight: .bold))
                             .foregroundColor(chromeTextColor)
                     } else if item.isLink {
                         Image(systemName: "link")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(chromeTextColor)
                     }
 
@@ -918,12 +926,13 @@ private struct PasteNowGridCardView: View {
 
                     if let shortcutNumber {
                         Text("⌘\(shortcutNumber)")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                             .foregroundColor(shortcutColor)
                     }
                 }
             }
-            .padding(11)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
 
             if isCopied {
                 shape.fill(Color.green.opacity(0.18))
@@ -937,7 +946,7 @@ private struct PasteNowGridCardView: View {
                 }
             }
         }
-        .frame(height: 156)
+        .frame(height: 126)
         .clipShape(shape)
         .overlay(
             shape.stroke(borderColor, lineWidth: borderWidth)

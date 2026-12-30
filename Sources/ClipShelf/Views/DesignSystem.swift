@@ -32,7 +32,8 @@ enum DesignMetrics {
 
     static let panelWidth: CGFloat = 840
     static let panelHeight: CGFloat = 556
-    static let quickMenuWidth: CGFloat = 386
+    static let quickMenuWidth: CGFloat = 424
+    static let quickMenuHeight: CGFloat = 690
     static var quickMenuCornerRadius: CGFloat { usesLiquidGlass ? 22 : 16 }
     static var panelCornerRadius: CGFloat { usesLiquidGlass ? 24 : 16 }
     static var cardCornerRadius: CGFloat { usesLiquidGlass ? 14 : 10 }

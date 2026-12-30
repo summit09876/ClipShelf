@@ -622,7 +622,7 @@ final class ClipboardStore: ObservableObject {
                 let isBold = traits.contains(.bold)
                 let isItalic = traits.contains(.italic)
                 var font = Font.system(
-                    size: isMono ? 11.5 : 12.2,
+                    size: isMono ? 13.0 : 13.5,
                     weight: isBold ? .semibold : .regular,
                     design: isMono ? .monospaced : .default
                 )
