@@ -4,6 +4,10 @@ A lightweight, native macOS menu bar clipboard manager written in **Swift** and 
 
 ## Highlights
 
+- **1-Click Quick Copy Menu Bar Dropdown**
+  - Click the top menu bar clipboard icon to immediately see your **Pinned** and **latest copied clips** (with miniature image thumbnails, category/app subtitles, hover previews, and `1`–`9` single-key quick copy).
+  - Click any clip to copy (or auto-paste) straight from the menu — no need to open the full window. Hold **`⌥`** while clicking a styled clip to copy plain text.
+  - Switch between **Quick Copy Menu** (default) and **Full ClipShelf Panel** (plus how many recent clips appear: 5–20) inside **Settings → General**. Press **`⇧⌘V`** anytime for the full searchable panel.
 - **Images + Rich Text Fidelity (Exact Font, Color & Styling)**
   - **Images:** Automatically captures copied screenshots, browser images, Preview/Figma copies, and copied image files as lossless PNGs under `~/Library/Application Support/ClipShelf/Media/`. Shows thumbnails in the list and full aspect-fit previews with pixel dimensions, file size, **Open in Preview**, and **Save Image As…**. Restores both `.png` and `.tiff` when pasting so images work across apps.
   - **Styled / Rich Text:** Captures `.rtf`, `.rtfd`, and `.html` alongside plain text. Renders the **exact copied font family, size, text color, highlight background, bold/italic, underline, and links** inside an AppKit `NSTextView` preview pane, and restores full formatting on paste — or press **`⌥↩`** to paste plain text anytime.

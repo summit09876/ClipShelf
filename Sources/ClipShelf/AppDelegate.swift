@@ -139,6 +139,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.updateStatusIcon(isPaused: paused)
             }
             .store(in: &cancellables)
+
+        store.$settings
+            .map(\.menuBarClickBehavior)
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.updateStatusIcon(isPaused: self.store.isPaused)
+            }
+            .store(in: &cancellables)
     }
 
     private func setupKeyMonitor() {
@@ -148,17 +158,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: - Status Item Menu
+    // MARK: - Status Item Quick Copy Menu
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         guard let event = NSApp.currentEvent else {
-            togglePanel()
+            showQuickMenuOrPanel()
             return
         }
 
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             showContextMenu()
         } else {
+            showQuickMenuOrPanel()
+        }
+    }
+
+    private func showQuickMenuOrPanel() {
+        switch store.settings.menuBarClickBehavior {
+        case .quickMenu:
+            showContextMenu()
+        case .fullPanel:
             togglePanel()
         }
     }
@@ -166,13 +185,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showContextMenu() {
         guard let statusItem else { return }
         let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let pinnedItems = store.items.filter { $0.isPinned }
+        let recentLimit = max(1, store.settings.quickMenuItemLimit)
+        let recentItems = Array(store.items.filter { !$0.isPinned }.prefix(recentLimit))
+
+        let willAutoPaste = store.settings.autoPasteOnSelect && PasteHelper.isAccessibilityGranted(prompt: false)
+        let headerTitle = willAutoPaste ? "Recent Copies — Click to Paste" : "Recent Copies — Click to Copy"
+
+        if store.items.isEmpty {
+            let emptyItem = NSMenuItem(title: "No copied items yet (press ⌘C)", action: nil, keyEquivalent: "")
+            emptyItem.isEnabled = false
+            menu.addItem(emptyItem)
+        } else {
+            if !pinnedItems.isEmpty {
+                menu.addItem(makeSectionHeader("Pinned"))
+                for item in pinnedItems.prefix(8) {
+                    menu.addItem(makeClipMenuItem(item, keyEquivalent: ""))
+                }
+                if !recentItems.isEmpty {
+                    menu.addItem(.separator())
+                }
+            }
+
+            if !recentItems.isEmpty {
+                menu.addItem(makeSectionHeader(headerTitle))
+                for (index, item) in recentItems.enumerated() {
+                    let shortcut = index < 9 ? "\(index + 1)" : ""
+                    menu.addItem(makeClipMenuItem(item, keyEquivalent: shortcut))
+                }
+            }
+        }
+
+        menu.addItem(.separator())
 
         let openItem = NSMenuItem(
-            title: "Open ClipShelf (\(store.settings.hotkeyPreset.displayLabel))",
+            title: "Open Full ClipShelf… (\(store.settings.hotkeyPreset.displayLabel))",
             action: #selector(menuOpenPanel),
             keyEquivalent: ""
         )
         openItem.target = self
+        openItem.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
         menu.addItem(openItem)
 
         let pauseItem = NSMenuItem(
@@ -181,9 +235,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: ""
         )
         pauseItem.target = self
+        pauseItem.image = NSImage(systemSymbolName: store.isPaused ? "play.circle" : "pause.circle", accessibilityDescription: nil)
         menu.addItem(pauseItem)
-
-        menu.addItem(.separator())
 
         let clearItem = NSMenuItem(
             title: "Clear Unpinned History (\(store.unpinnedCount))",
@@ -192,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         clearItem.target = self
         clearItem.isEnabled = store.unpinnedCount > 0
+        clearItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
         menu.addItem(clearItem)
 
         let settingsItem = NSMenuItem(
@@ -200,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: ","
         )
         settingsItem.target = self
+        settingsItem.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         menu.addItem(settingsItem)
 
         menu.addItem(.separator())
@@ -217,6 +272,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = nil
     }
 
+    private func makeSectionHeader(_ title: String) -> NSMenuItem {
+        if #available(macOS 14.0, *) {
+            return .sectionHeader(title: title)
+        } else {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            return item
+        }
+    }
+
+    private func makeClipMenuItem(_ item: ClipItem, keyEquivalent: String) -> NSMenuItem {
+        let rawTitle = item.previewTitle
+        let maxLen = 50
+        let displayTitle: String
+        if rawTitle.count > maxLen {
+            displayTitle = String(rawTitle.prefix(maxLen - 1)) + "…"
+        } else {
+            displayTitle = rawTitle
+        }
+
+        let menuItem = NSMenuItem(
+            title: displayTitle,
+            action: #selector(menuCopyClip(_:)),
+            keyEquivalent: keyEquivalent
+        )
+        menuItem.target = self
+        menuItem.representedObject = item.id
+        if !keyEquivalent.isEmpty {
+            menuItem.keyEquivalentModifierMask = []
+        }
+
+        // Attach thumbnail for images, or clean semantic SF Symbol for text/links/categories
+        if item.isImage, let img = store.image(for: item) {
+            menuItem.image = makeMenuThumbnail(for: img)
+        } else if item.isPinned {
+            menuItem.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned")
+        } else if let cat = store.category(for: item.categoryID) {
+            menuItem.image = NSImage(systemSymbolName: cat.symbolName, accessibilityDescription: cat.name)
+        } else if item.isRichText {
+            menuItem.image = NSImage(systemSymbolName: "textformat", accessibilityDescription: "Formatted text")
+        } else if item.isLink {
+            menuItem.image = NSImage(systemSymbolName: "link", accessibilityDescription: "Link")
+        } else {
+            menuItem.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: "Text")
+        }
+
+        // Build subtle subtitle (macOS 14.4+)
+        var metaParts: [String] = []
+        if let cat = store.category(for: item.categoryID) {
+            metaParts.append(cat.name)
+        }
+        if item.isRichText && !item.isImage {
+            metaParts.append("Formatted")
+        }
+        if let dims = item.formattedImageDimensions, item.isImage {
+            metaParts.append(dims)
+        }
+        if store.settings.showSourceApp, let app = item.sourceAppName, !app.isEmpty {
+            metaParts.append(app)
+        }
+        if #available(macOS 14.4, *), !metaParts.isEmpty {
+            menuItem.subtitle = metaParts.joined(separator: " · ")
+        }
+
+        // Tooltip shows fuller text preview on hover
+        if !item.isImage {
+            let fullPreview = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clipped = fullPreview.count > 300 ? String(fullPreview.prefix(299)) + "…" : fullPreview
+            menuItem.toolTip = clipped
+        }
+
+        return menuItem
+    }
+
+    private func makeMenuThumbnail(for image: NSImage) -> NSImage {
+        let targetSize = NSSize(width: 28, height: 20)
+        let thumb = NSImage(size: targetSize)
+        thumb.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        let rect = NSRect(origin: .zero, size: targetSize)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
+        path.addClip()
+
+        let srcSize = image.size
+        if srcSize.width > 0 && srcSize.height > 0 {
+            let scale = max(targetSize.width / srcSize.width, targetSize.height / srcSize.height)
+            let drawW = srcSize.width * scale
+            let drawH = srcSize.height * scale
+            let drawRect = NSRect(
+                x: (targetSize.width - drawW) / 2,
+                y: (targetSize.height - drawH) / 2,
+                width: drawW,
+                height: drawH
+            )
+            image.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        }
+        thumb.unlockFocus()
+        thumb.isTemplate = false
+        return thumb
+    }
+
+    @objc private func menuCopyClip(_ sender: NSMenuItem) {
+        guard let itemID = sender.representedObject as? UUID,
+              let item = store.items.first(where: { $0.id == itemID }) else {
+            return
+        }
+
+        let optionHeld = NSApp.currentEvent?.modifierFlags.contains(.option) == true
+        let shouldAutoPaste = store.settings.autoPasteOnSelect && PasteHelper.isAccessibilityGranted(prompt: false)
+
+        store.copyToPasteboard(item, asPlainText: optionHeld, playFeedback: true)
+
+        if shouldAutoPaste {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                PasteHelper.simulatePaste()
+            }
+        }
+    }
+
     @objc private func menuOpenPanel() { showPanel() }
     @objc private func menuTogglePause() { store.isPaused.toggle() }
     @objc private func menuClearUnpinned() { store.clearUnpinned() }
@@ -226,9 +400,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateStatusIcon(isPaused: Bool) {
         guard let button = statusItem?.button else { return }
         button.alphaValue = isPaused ? 0.45 : 1.0
-        button.toolTip = isPaused
-            ? "ClipShelf (Paused) — Click to view clipboard history"
-            : "ClipShelf — \(store.settings.hotkeyPreset.displayLabel) to open"
+        if isPaused {
+            button.toolTip = "ClipShelf (Paused) — Click for quick copy menu"
+        } else if store.settings.menuBarClickBehavior == .quickMenu {
+            button.toolTip = "ClipShelf — Click for quick copy · \(store.settings.hotkeyPreset.displayLabel) for full panel"
+        } else {
+            button.toolTip = "ClipShelf — Click or press \(store.settings.hotkeyPreset.displayLabel)"
+        }
     }
 
     // MARK: - Panel Lifecycle & Animations
@@ -375,7 +553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "ClipShelf Settings"
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
-        window.setContentSize(NSSize(width: 528, height: 430))
+        window.setContentSize(NSSize(width: 528, height: 476))
         window.center()
         window.isReleasedWhenClosed = false
         window.delegate = self

@@ -92,6 +92,24 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Menu Bar Icon") {
+                Picker("Clicking menu bar icon opens", selection: $store.settings.menuBarClickBehavior) {
+                    ForEach(MenuBarClickBehavior.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+
+                Picker("Recent items shown in menu", selection: $store.settings.quickMenuItemLimit) {
+                    ForEach(AppSettings.quickMenuLimitOptions, id: \.self) { count in
+                        Text("\(count) clips").tag(count)
+                    }
+                }
+
+                Text("Right-click the menu bar icon anytime for the Quick Copy Menu. Hold Option (⌥) while clicking a styled clip to copy plain text.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
             Section {
                 Toggle("Launch ClipShelf at login", isOn: Binding(
                     get: { store.settings.launchAtLogin },

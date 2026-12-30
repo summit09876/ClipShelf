@@ -136,6 +136,20 @@ enum HotkeyPreset: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum MenuBarClickBehavior: String, CaseIterable, Identifiable, Codable {
+    case quickMenu = "quick_menu"
+    case fullPanel = "full_panel"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .quickMenu: return "Quick Copy Menu"
+        case .fullPanel: return "Full ClipShelf Panel"
+        }
+    }
+}
+
 struct ClipItem: Identifiable, Codable, Equatable, Hashable {
     let id: UUID
     var kind: ClipKind
@@ -335,9 +349,12 @@ struct AppSettings: Codable, Equatable {
     var preserveRichFormatting: Bool = true
     var autoCategorize: Bool = true
     var maxImageMegabytes: Int = 20
+    var menuBarClickBehavior: MenuBarClickBehavior = .quickMenu
+    var quickMenuItemLimit: Int = 12
 
     static let historyLimitOptions: [Int] = [50, 100, 200, 500, 1000]
     static let imageLimitOptions: [Int] = [5, 10, 20, 50]
+    static let quickMenuLimitOptions: [Int] = [5, 8, 12, 15, 20]
 
     init() {}
 
@@ -353,5 +370,7 @@ struct AppSettings: Codable, Equatable {
         self.preserveRichFormatting = try c.decodeIfPresent(Bool.self, forKey: .preserveRichFormatting) ?? true
         self.autoCategorize = try c.decodeIfPresent(Bool.self, forKey: .autoCategorize) ?? true
         self.maxImageMegabytes = try c.decodeIfPresent(Int.self, forKey: .maxImageMegabytes) ?? 20
+        self.menuBarClickBehavior = try c.decodeIfPresent(MenuBarClickBehavior.self, forKey: .menuBarClickBehavior) ?? .quickMenu
+        self.quickMenuItemLimit = try c.decodeIfPresent(Int.self, forKey: .quickMenuItemLimit) ?? 12
     }
 }
