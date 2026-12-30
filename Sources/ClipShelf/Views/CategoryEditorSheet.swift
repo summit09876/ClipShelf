@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 final class CategoryEditorDraft: ObservableObject, Identifiable {
-    let id = UUID()
+    nonisolated let id = UUID()
     let existingCategory: ClipCategory?
     @Published var name: String
     @Published var symbolName: String

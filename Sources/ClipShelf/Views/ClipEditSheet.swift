@@ -3,14 +3,14 @@ import SwiftUI
 
 @MainActor
 final class ClipEditDraft: ObservableObject, Identifiable {
+    nonisolated let id: UUID
     let item: ClipItem
     @Published var label: String
     @Published var text: String
     @Published var categoryID: String?
 
-    var id: UUID { item.id }
-
     init(item: ClipItem) {
+        self.id = item.id
         self.item = item
         self.label = item.customLabel ?? ""
         self.text = item.text
