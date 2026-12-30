@@ -1,14 +1,21 @@
 import SwiftUI
 
+@MainActor
+final class SettingsViewModel: ObservableObject {
+    @Published var accessibilityGranted: Bool = PasteHelper.isAccessibilityGranted(prompt: false)
+    @Published var showClearAllAlert: Bool = false
+    @Published var showClearUnpinnedAlert: Bool = false
+    @Published var launchAtLoginError: String?
+    @Published var categoryDraft: CategoryEditorDraft?
+
+    func refreshAccessibility() {
+        accessibilityGranted = PasteHelper.isAccessibilityGranted(prompt: false)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var store: ClipboardStore
-
-    @State private var accessibilityGranted: Bool = PasteHelper.isAccessibilityGranted(prompt: false)
-    @State private var showClearAllAlert: Bool = false
-    @State private var showClearUnpinnedAlert: Bool = false
-    @State private var launchAtLoginError: String?
-    @State private var isCreatingCategory: Bool = false
-    @State private var editingCategory: ClipCategory?
+    @ObservedObject var viewModel: SettingsViewModel
 
     var body: some View {
         TabView {
@@ -37,29 +44,21 @@ struct SettingsView: View {
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
         .onAppear {
-            accessibilityGranted = PasteHelper.isAccessibilityGranted(prompt: false)
+            viewModel.refreshAccessibility()
         }
-        .sheet(isPresented: $isCreatingCategory) {
+        .sheet(item: $viewModel.categoryDraft) { draft in
             CategoryEditorSheet(
-                existingCategory: nil,
+                draft: draft,
                 onSave: { name, symbol, color in
-                    store.addCategory(name: name, symbolName: symbol, color: color)
-                    isCreatingCategory = false
+                    if let existing = draft.existingCategory {
+                        store.updateCategory(existing, name: name, symbolName: symbol, color: color)
+                    } else {
+                        store.addCategory(name: name, symbolName: symbol, color: color)
+                    }
+                    viewModel.categoryDraft = nil
                 },
                 onCancel: {
-                    isCreatingCategory = false
-                }
-            )
-        }
-        .sheet(item: $editingCategory) { category in
-            CategoryEditorSheet(
-                existingCategory: category,
-                onSave: { name, symbol, color in
-                    store.updateCategory(category, name: name, symbolName: symbol, color: color)
-                    editingCategory = nil
-                },
-                onCancel: {
-                    editingCategory = nil
+                    viewModel.categoryDraft = nil
                 }
             )
         }
@@ -100,14 +99,14 @@ struct SettingsView: View {
                         let ok = LaunchAtLoginManager.setEnabled(newValue)
                         if ok {
                             store.settings.launchAtLogin = newValue
-                            launchAtLoginError = nil
+                            viewModel.launchAtLoginError = nil
                         } else {
-                            launchAtLoginError = "Move ClipShelf.app into /Applications to enable Launch at Login."
+                            viewModel.launchAtLoginError = "Move ClipShelf.app into /Applications to enable Launch at Login."
                         }
                     }
                 ))
 
-                if let launchAtLoginError {
+                if let launchAtLoginError = viewModel.launchAtLoginError {
                     Text(launchAtLoginError)
                         .font(.caption)
                         .foregroundColor(.orange)
@@ -126,23 +125,23 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Accessibility Permission")
                             .font(.system(size: 12.5, weight: .medium))
-                        Text(accessibilityGranted
+                        Text(viewModel.accessibilityGranted
                              ? "Granted — direct pasting is ready."
                              : "Optional — needed only for automatic ⌘V pasting.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                     Spacer()
-                    Button(accessibilityGranted ? "Recheck" : "Grant Access") {
-                        if !accessibilityGranted {
+                    Button(viewModel.accessibilityGranted ? "Recheck" : "Grant Access") {
+                        if !viewModel.accessibilityGranted {
                             PasteHelper.isAccessibilityGranted(prompt: true)
                             PasteHelper.openAccessibilitySettings()
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                            accessibilityGranted = PasteHelper.isAccessibilityGranted(prompt: false)
+                            viewModel.refreshAccessibility()
                         }
                     }
-                    .clipGlassButton(prominent: !accessibilityGranted, tint: .accentColor)
+                    .clipGlassButton(prominent: !viewModel.accessibilityGranted, tint: .accentColor)
                 }
             }
         }
@@ -172,7 +171,7 @@ struct SettingsView: View {
                     .controlSize(.small)
 
                     Button {
-                        isCreatingCategory = true
+                        viewModel.categoryDraft = CategoryEditorDraft(existingCategory: nil)
                     } label: {
                         Label("New", systemImage: "plus")
                     }
@@ -217,7 +216,7 @@ struct SettingsView: View {
                         Spacer()
 
                         Button {
-                            editingCategory = category
+                            viewModel.categoryDraft = CategoryEditorDraft(existingCategory: category)
                         } label: {
                             Image(systemName: "pencil")
                                 .font(.system(size: 11.5))
@@ -355,7 +354,7 @@ struct SettingsView: View {
             Section("Danger Zone") {
                 HStack {
                     Button("Clear Unpinned (\(store.unpinnedCount))") {
-                        showClearUnpinnedAlert = true
+                        viewModel.showClearUnpinnedAlert = true
                     }
                     .clipGlassButton()
                     .disabled(store.unpinnedCount == 0)
@@ -363,7 +362,7 @@ struct SettingsView: View {
                     Spacer()
 
                     Button("Clear All History…", role: .destructive) {
-                        showClearAllAlert = true
+                        viewModel.showClearAllAlert = true
                     }
                     .clipGlassButton()
                     .disabled(store.items.isEmpty)
@@ -372,7 +371,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .clipSoftScrollEdge()
-        .alert("Clear unpinned clips?", isPresented: $showClearUnpinnedAlert) {
+        .alert("Clear unpinned clips?", isPresented: $viewModel.showClearUnpinnedAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Clear Unpinned", role: .destructive) {
                 store.clearUnpinned()
@@ -380,7 +379,7 @@ struct SettingsView: View {
         } message: {
             Text("All unpinned history will be deleted. Your pinned clips will stay safe.")
         }
-        .alert("Clear all clipboard history?", isPresented: $showClearAllAlert) {
+        .alert("Clear all clipboard history?", isPresented: $viewModel.showClearAllAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Clear All", role: .destructive) {
                 store.clearAll()

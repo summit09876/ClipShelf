@@ -1,26 +1,26 @@
+import Foundation
 import SwiftUI
 
-struct CategoryEditorSheet: View {
+@MainActor
+final class CategoryEditorDraft: ObservableObject, Identifiable {
+    let id = UUID()
     let existingCategory: ClipCategory?
+    @Published var name: String
+    @Published var symbolName: String
+    @Published var color: CategoryColor
+
+    init(existingCategory: ClipCategory? = nil) {
+        self.existingCategory = existingCategory
+        self.name = existingCategory?.name ?? ""
+        self.symbolName = existingCategory?.symbolName ?? "folder.fill"
+        self.color = existingCategory?.color ?? .blue
+    }
+}
+
+struct CategoryEditorSheet: View {
+    @ObservedObject var draft: CategoryEditorDraft
     let onSave: (String, String, CategoryColor) -> Void
     let onCancel: () -> Void
-
-    @State private var name: String
-    @State private var symbolName: String
-    @State private var color: CategoryColor
-
-    init(
-        existingCategory: ClipCategory? = nil,
-        onSave: @escaping (String, String, CategoryColor) -> Void,
-        onCancel: @escaping () -> Void
-    ) {
-        self.existingCategory = existingCategory
-        self.onSave = onSave
-        self.onCancel = onCancel
-        _name = State(initialValue: existingCategory?.name ?? "")
-        _symbolName = State(initialValue: existingCategory?.symbolName ?? "folder.fill")
-        _color = State(initialValue: existingCategory?.color ?? .blue)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -28,15 +28,15 @@ struct CategoryEditorSheet: View {
                 HStack(spacing: 8) {
                     ZStack {
                         Circle()
-                            .fill(color.swiftUIColor.opacity(0.18))
-                        Image(systemName: symbolName)
+                            .fill(draft.color.swiftUIColor.opacity(0.18))
+                        Image(systemName: draft.symbolName)
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(color.swiftUIColor)
+                            .foregroundColor(draft.color.swiftUIColor)
                             .clipSymbolReplaceTransition()
                     }
                     .frame(width: 28, height: 28)
 
-                    Text(existingCategory == nil ? "New Category" : "Edit Category")
+                    Text(draft.existingCategory == nil ? "New Category" : "Edit Category")
                         .font(.system(size: 15, weight: .semibold))
                 }
                 Spacer()
@@ -55,7 +55,7 @@ struct CategoryEditorSheet: View {
                 Text("Name")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.secondary)
-                TextField("e.g., Recipes, Invoices, Design Tokens", text: $name)
+                TextField("e.g., Recipes, Invoices, Design Tokens", text: $draft.name)
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -66,13 +66,13 @@ struct CategoryEditorSheet: View {
                 HStack(spacing: 9) {
                     ForEach(CategoryColor.allCases) { option in
                         Button {
-                            color = option
+                            draft.color = option
                         } label: {
                             ZStack {
                                 Circle()
                                     .fill(option.swiftUIColor)
                                     .frame(width: 24, height: 24)
-                                if color == option {
+                                if draft.color == option {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 10, weight: .bold))
                                         .foregroundColor(.white)
@@ -80,7 +80,7 @@ struct CategoryEditorSheet: View {
                             }
                             .overlay(
                                 Circle()
-                                    .stroke(color == option ? Color.primary.opacity(0.35) : Color.clear, lineWidth: 2)
+                                    .stroke(draft.color == option ? Color.primary.opacity(0.35) : Color.clear, lineWidth: 2)
                                     .padding(-2.5)
                             )
                         }
@@ -98,9 +98,9 @@ struct CategoryEditorSheet: View {
 
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 10), spacing: 6) {
                     ForEach(ClipCategory.availableSymbols, id: \.self) { symbol in
-                        let selected = symbolName == symbol
+                        let selected = draft.symbolName == symbol
                         Button {
-                            symbolName = symbol
+                            draft.symbolName = symbol
                         } label: {
                             Image(systemName: symbol)
                                 .font(.system(size: 12.5, weight: .medium))
@@ -108,7 +108,7 @@ struct CategoryEditorSheet: View {
                                 .frame(width: 30, height: 30)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(selected ? color.swiftUIColor : Color.primary.opacity(0.06))
+                                        .fill(selected ? draft.color.swiftUIColor : Color.primary.opacity(0.06))
                                 )
                         }
                         .buttonStyle(.plain)
@@ -122,11 +122,11 @@ struct CategoryEditorSheet: View {
                     Button("Cancel", action: onCancel)
                         .clipGlassButton()
                         .keyboardShortcut(.cancelAction)
-                    Button(existingCategory == nil ? "Create Category" : "Save") {
-                        onSave(name, symbolName, color)
+                    Button(draft.existingCategory == nil ? "Create Category" : "Save") {
+                        onSave(draft.name, draft.symbolName, draft.color)
                     }
-                    .clipGlassButton(prominent: true, tint: color.swiftUIColor)
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .clipGlassButton(prominent: true, tint: draft.color.swiftUIColor)
+                    .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction)
                 }
             }

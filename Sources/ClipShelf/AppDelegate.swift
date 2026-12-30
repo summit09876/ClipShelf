@@ -12,6 +12,7 @@ private final class FloatingPanel: NSPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = ClipboardStore()
     private let viewModel = PanelViewModel()
+    private let settingsViewModel = SettingsViewModel()
     private let hotKeyManager = HotKeyManager()
 
     private var statusItem: NSStatusItem?
@@ -362,13 +363,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Settings Window
 
     private func openSettingsWindow() {
+        settingsViewModel.refreshAccessibility()
         if let existing = settingsWindow {
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             return
         }
 
-        let hostingController = NSHostingController(rootView: SettingsView(store: store))
+        let hostingController = NSHostingController(rootView: SettingsView(store: store, viewModel: settingsViewModel))
         let window = NSWindow(contentViewController: hostingController)
         window.title = "ClipShelf Settings"
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
@@ -465,7 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             case "e":
                 if let item = currentItem {
-                    viewModel.editingItem = item
+                    viewModel.editingDraft = ClipEditDraft(item: item)
                 }
                 return nil
             case "f":

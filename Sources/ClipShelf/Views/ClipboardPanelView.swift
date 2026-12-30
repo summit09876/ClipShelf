@@ -7,14 +7,17 @@ final class PanelViewModel: ObservableObject {
     @Published var selectedFilter: ClipFilter = .all
     @Published var selectedCategoryID: String? = nil
     @Published var selectedItemID: UUID?
-    @Published var editingItem: ClipItem?
-    @Published var isShowingNewCategorySheet: Bool = false
+    @Published var editingDraft: ClipEditDraft?
+    @Published var newCategoryDraft: CategoryEditorDraft?
+    @Published var copiedFeedbackID: UUID?
+    @Published var pinBounceTrigger: Int = 0
+    @Published var hoveredItemID: UUID?
     @Published var focusSearchTrigger: Int = 0
     @Published var accessibilityGranted: Bool = PasteHelper.isAccessibilityGranted(prompt: false)
     @Published var openAnimationCounter: Int = 0
 
     var isPresentingModalSheet: Bool {
-        editingItem != nil || isShowingNewCategorySheet
+        editingDraft != nil || newCategoryDraft != nil
     }
 
     func refreshAccessibility() {
@@ -26,6 +29,7 @@ final class PanelViewModel: ObservableObject {
         if let first = items.first, selectedItemID == nil || !items.contains(where: { $0.id == selectedItemID }) {
             selectedItemID = first.id
         }
+        hoveredItemID = nil
         focusSearchTrigger += 1
         openAnimationCounter += 1
     }
@@ -64,8 +68,6 @@ struct ClipboardPanelView: View {
     @FocusState private var isSearchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var filterNamespace
-    @State private var copiedFeedbackID: UUID?
-    @State private var pinBounceTrigger: Int = 0
 
     private static let relativeFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -170,28 +172,28 @@ struct ClipboardPanelView: View {
                 viewModel.selectedCategoryID = nil
             }
         }
-        .sheet(item: $viewModel.editingItem) { item in
+        .sheet(item: $viewModel.editingDraft) { draft in
             ClipEditSheet(
-                item: item,
+                draft: draft,
                 categories: store.categories,
                 onSave: { newText, newLabel, newCategoryID in
-                    store.updateItem(item, newText: newText, newLabel: newLabel, newCategoryID: newCategoryID)
-                    viewModel.editingItem = nil
+                    store.updateItem(draft.item, newText: newText, newLabel: newLabel, newCategoryID: newCategoryID)
+                    viewModel.editingDraft = nil
                 },
                 onCancel: {
-                    viewModel.editingItem = nil
+                    viewModel.editingDraft = nil
                 }
             )
         }
-        .sheet(isPresented: $viewModel.isShowingNewCategorySheet) {
+        .sheet(item: $viewModel.newCategoryDraft) { draft in
             CategoryEditorSheet(
-                existingCategory: nil,
+                draft: draft,
                 onSave: { name, symbol, color in
                     store.addCategory(name: name, symbolName: symbol, color: color)
-                    viewModel.isShowingNewCategorySheet = false
+                    viewModel.newCategoryDraft = nil
                 },
                 onCancel: {
-                    viewModel.isShowingNewCategorySheet = false
+                    viewModel.newCategoryDraft = nil
                 }
             )
         }
@@ -408,7 +410,7 @@ struct ClipboardPanelView: View {
                     }
 
                     Button {
-                        viewModel.isShowingNewCategorySheet = true
+                        viewModel.newCategoryDraft = CategoryEditorDraft(existingCategory: nil)
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "plus")
@@ -486,9 +488,17 @@ struct ClipboardPanelView: View {
                                     thumbnail: item.isImage ? store.image(for: item) : nil,
                                     shortcutNumber: index < 9 ? index + 1 : nil,
                                     isSelected: selectedItem?.id == item.id,
+                                    isHovered: viewModel.hoveredItemID == item.id,
                                     showSourceApp: store.settings.showSourceApp,
                                     relativeTime: Self.relativeFormatter.localizedString(for: item.copiedAt, relativeTo: Date()),
                                     reduceMotion: reduceMotion,
+                                    onHoverChange: { hovering in
+                                        if hovering {
+                                            viewModel.hoveredItemID = item.id
+                                        } else if viewModel.hoveredItemID == item.id {
+                                            viewModel.hoveredItemID = nil
+                                        }
+                                    },
                                     onSelect: {
                                         withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
                                             viewModel.selectedItemID = item.id
@@ -499,7 +509,7 @@ struct ClipboardPanelView: View {
                                     },
                                     onPin: {
                                         withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
-                                            pinBounceTrigger += 1
+                                            viewModel.pinBounceTrigger += 1
                                             store.togglePin(item)
                                         }
                                     },
@@ -577,7 +587,7 @@ struct ClipboardPanelView: View {
             }
             Divider()
             Button {
-                viewModel.isShowingNewCategorySheet = true
+                viewModel.newCategoryDraft = CategoryEditorDraft(existingCategory: nil)
             } label: {
                 Label("New Category…", systemImage: "plus")
             }
@@ -586,7 +596,7 @@ struct ClipboardPanelView: View {
         }
 
         Button {
-            viewModel.editingItem = item
+            viewModel.editingDraft = ClipEditDraft(item: item)
         } label: {
             Label("Edit…", systemImage: "pencil")
         }
@@ -754,11 +764,11 @@ struct ClipboardPanelView: View {
                                 onPasteItem(item, false)
                             } label: {
                                 HStack(spacing: 5) {
-                                    Image(systemName: copiedFeedbackID == item.id
+                                    Image(systemName: viewModel.copiedFeedbackID == item.id
                                           ? "checkmark"
                                           : (canAutoPaste ? "doc.on.clipboard.fill" : "doc.on.doc.fill"))
                                         .clipSymbolReplaceTransition()
-                                    Text(copiedFeedbackID == item.id
+                                    Text(viewModel.copiedFeedbackID == item.id
                                          ? "Copied"
                                          : (canAutoPaste ? (item.isImage ? "Paste Image" : "Paste") : "Copy"))
                                 }
@@ -766,7 +776,7 @@ struct ClipboardPanelView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                             }
-                            .clipGlassButton(prominent: true, tint: copiedFeedbackID == item.id ? .green : .accentColor)
+                            .clipGlassButton(prominent: true, tint: viewModel.copiedFeedbackID == item.id ? .green : .accentColor)
 
                             if item.isRichText && !item.isImage {
                                 Button {
@@ -821,7 +831,7 @@ struct ClipboardPanelView: View {
 
                             Button {
                                 withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
-                                    pinBounceTrigger += 1
+                                    viewModel.pinBounceTrigger += 1
                                     store.togglePin(item)
                                 }
                             } label: {
@@ -829,14 +839,14 @@ struct ClipboardPanelView: View {
                                     .font(.system(size: 12))
                                     .foregroundColor(item.isPinned ? .orange : .primary)
                                     .clipSymbolReplaceTransition()
-                                    .clipSymbolBounce(value: pinBounceTrigger, enabled: !reduceMotion)
+                                    .clipSymbolBounce(value: viewModel.pinBounceTrigger, enabled: !reduceMotion)
                                     .frame(width: 22, height: 18)
                             }
                             .clipGlassButton()
                             .help(item.isPinned ? "Unpin (⌘P)" : "Pin (⌘P)")
 
                             Button {
-                                viewModel.editingItem = item
+                                viewModel.editingDraft = ClipEditDraft(item: item)
                             } label: {
                                 Image(systemName: "pencil")
                                     .font(.system(size: 12))
@@ -947,7 +957,7 @@ struct ClipboardPanelView: View {
             }
             Divider()
             Button {
-                viewModel.isShowingNewCategorySheet = true
+                viewModel.newCategoryDraft = CategoryEditorDraft(existingCategory: nil)
             } label: {
                 Label("New Category…", systemImage: "plus")
             }
@@ -977,12 +987,12 @@ struct ClipboardPanelView: View {
 
     private func triggerCopyCheck(for id: UUID) {
         withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
-            copiedFeedbackID = id
+            viewModel.copiedFeedbackID = id
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-            if copiedFeedbackID == id {
+            if viewModel.copiedFeedbackID == id {
                 withAnimation(DesignMetrics.gentleEase(reduceMotion: reduceMotion)) {
-                    copiedFeedbackID = nil
+                    viewModel.copiedFeedbackID = nil
                 }
             }
         }
@@ -1040,15 +1050,15 @@ private struct ClipRowView: View {
     let thumbnail: NSImage?
     let shortcutNumber: Int?
     let isSelected: Bool
+    let isHovered: Bool
     let showSourceApp: Bool
     let relativeTime: String
     let reduceMotion: Bool
+    let onHoverChange: (Bool) -> Void
     let onSelect: () -> Void
     let onDoubleClick: () -> Void
     let onPin: () -> Void
     let onDelete: () -> Void
-
-    @State private var isHovered: Bool = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 9) {
@@ -1171,7 +1181,7 @@ private struct ClipRowView: View {
         .contentShape(Rectangle())
         .animation(DesignMetrics.gentleEase(reduceMotion: reduceMotion), value: isHovered)
         .onHover { hovering in
-            isHovered = hovering
+            onHoverChange(hovering)
         }
         .onTapGesture(count: 2) {
             onSelect()
