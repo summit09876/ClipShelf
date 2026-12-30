@@ -1,6 +1,8 @@
 import AppKit
 import Combine
+import CryptoKit
 import Foundation
+import SwiftUI
 import UniformTypeIdentifiers
 
 enum ExportFormat {
@@ -11,6 +13,7 @@ enum ExportFormat {
 @MainActor
 final class ClipboardStore: ObservableObject {
     @Published private(set) var items: [ClipItem] = []
+    @Published private(set) var categories: [ClipCategory] = ClipCategory.defaultCategories
     @Published var isPaused: Bool = false {
         didSet {
             showToast(isPaused ? "Capture paused" : "Capture resumed")
@@ -20,7 +23,8 @@ final class ClipboardStore: ObservableObject {
         didSet {
             saveSettings()
             if oldValue.maxHistoryCount != settings.maxHistoryCount {
-                trimHistory()
+                let removed = trimHistory()
+                cleanupMedia(for: removed)
                 scheduleSave()
             }
             if oldValue.hotkeyPreset != settings.hotkeyPreset {
@@ -29,12 +33,17 @@ final class ClipboardStore: ObservableObject {
             if oldValue.launchAtLogin != settings.launchAtLogin {
                 onLaunchAtLoginChanged?(settings.launchAtLogin)
             }
+            if oldValue.fontScale != settings.fontScale {
+                cardPreviewCache.removeAll(keepingCapacity: true)
+                failedCardPreviewIDs.removeAll(keepingCapacity: true)
+            }
         }
     }
     @Published var toastMessage: String?
 
     var onHotkeyPresetChanged: ((HotkeyPreset) -> Void)?
     var onLaunchAtLoginChanged: ((Bool) -> Void)?
+    var onClipCaptured: ((ClipItem) -> Void)?
 
     private let pasteboard = NSPasteboard.general
     private var lastObservedChangeCount: Int
@@ -43,8 +52,17 @@ final class ClipboardStore: ObservableObject {
     private var saveWorkItem: DispatchWorkItem?
     private let storageQueue = DispatchQueue(label: "com.clipshelf.storage", qos: .utility)
 
+    private let imageCache = NSCache<NSString, NSImage>()
+    private let richTextCache = NSCache<NSString, NSAttributedString>()
+    private let appIconCache = NSCache<NSString, NSImage>()
+    private var missingAppIconBundleIDs = Set<String>()
+    private var cardPreviewCache: [UUID: AttributedString] = [:]
+    private var failedRichTextIDs = Set<UUID>()
+    private var failedCardPreviewIDs = Set<UUID>()
+
     private let settingsKey = "com.clipshelf.settings.v1"
     private let maxTextLength = 1_000_000
+    private let imageFileExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "bmp"]
 
     private let ignoredPasteboardTypes: Set<String> = [
         "org.nspasteboard.ConcealedType",
@@ -57,17 +75,26 @@ final class ClipboardStore: ObservableObject {
     ]
 
     let storageDirectoryURL: URL
+    let mediaDirectoryURL: URL
     let historyFileURL: URL
+    let categoriesFileURL: URL
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         self.storageDirectoryURL = appSupport.appendingPathComponent("ClipShelf", isDirectory: true)
+        self.mediaDirectoryURL = storageDirectoryURL.appendingPathComponent("Media", isDirectory: true)
         self.historyFileURL = storageDirectoryURL.appendingPathComponent("history.json")
+        self.categoriesFileURL = storageDirectoryURL.appendingPathComponent("categories.json")
+
+        self.imageCache.countLimit = 80
+        self.richTextCache.countLimit = 100
+        self.appIconCache.countLimit = 80
 
         self.settings = Self.loadSettings(forKey: settingsKey)
         self.lastObservedChangeCount = pasteboard.changeCount
 
+        loadCategories()
         loadHistory()
         startMonitoring()
     }
@@ -110,62 +137,582 @@ final class ClipboardStore: ObservableObject {
             }
         }
 
-        guard let rawText = pasteboard.string(forType: .string) else { return }
-        guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard rawText.count <= maxTextLength else { return }
-
         let frontApp = NSWorkspace.shared.frontmostApplication
         let appName = frontApp?.localizedName
         let bundleID = frontApp?.bundleIdentifier
 
-        // Ignore captures triggered directly inside ClipShelf itself if not via external apps
         if let bundleID, let selfBundle = Bundle.main.bundleIdentifier, bundleID == selfBundle {
             return
         }
 
-        addOrPromote(text: rawText, sourceAppName: appName, sourceBundleID: bundleID)
+        let rtfData = extractRTFData(from: pasteboard)
+        let htmlData = pasteboard.data(forType: .html)
+        let rawText = pasteboard.string(forType: .string)
+        let hasText = (rawText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+
+        // 1. Prefer rich text / plain text when text + formatting exists (prevents Keynote/Word/Mail
+        //    selections that also attach a preview TIFF from being saved as flat images)
+        if hasText, let text = rawText, text.count <= maxTextLength {
+            // Check if the only "text" is a Finder image file copy
+            if rtfData == nil && htmlData == nil,
+               let imagePayload = extractImageFileURLPayload(from: pasteboard) {
+                addOrPromoteImage(
+                    pngData: imagePayload.pngData,
+                    width: imagePayload.width,
+                    height: imagePayload.height,
+                    fallbackLabel: imagePayload.suggestedLabel,
+                    sourceAppName: appName,
+                    sourceBundleID: bundleID
+                )
+                return
+            }
+
+            addOrPromoteText(
+                text: text,
+                rtfData: rtfData,
+                htmlData: htmlData,
+                sourceAppName: appName,
+                sourceBundleID: bundleID
+            )
+            return
+        }
+
+        // 2. Otherwise check for copied images (screenshots, Safari/Chrome Copy Image, Preview, Figma, etc.)
+        if let imagePayload = extractImagePayload(from: pasteboard) {
+            addOrPromoteImage(
+                pngData: imagePayload.pngData,
+                width: imagePayload.width,
+                height: imagePayload.height,
+                fallbackLabel: imagePayload.suggestedLabel,
+                sourceAppName: appName,
+                sourceBundleID: bundleID
+            )
+        }
     }
 
-    private func addOrPromote(text: String, sourceAppName: String?, sourceBundleID: String?) {
-        let now = Date()
+    private func extractRTFData(from pb: NSPasteboard) -> Data? {
+        if let rtf = pb.data(forType: .rtf), !rtf.isEmpty {
+            return rtf
+        }
+        if let rtfd = pb.data(forType: .rtfd),
+           let attr = try? NSAttributedString(
+               data: rtfd,
+               options: [.documentType: NSAttributedString.DocumentType.rtfd],
+               documentAttributes: nil
+           ),
+           let converted = try? attr.data(
+               from: NSRange(location: 0, length: attr.length),
+               documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+           ),
+           !converted.isEmpty {
+            return converted
+        }
+        return nil
+    }
 
-        if let existingIndex = items.firstIndex(where: { $0.text == text }) {
+    private struct ImagePayload {
+        let pngData: Data
+        let width: Int
+        let height: Int
+        let suggestedLabel: String?
+    }
+
+    private func extractImageFileURLPayload(from pb: NSPasteboard) -> ImagePayload? {
+        guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              let url = urls.first,
+              imageFileExtensions.contains(url.pathExtension.lowercased()),
+              let fileData = try? Data(contentsOf: url),
+              let payload = makePNGPayload(from: fileData, suggestedLabel: url.deletingPathExtension().lastPathComponent) else {
+            return nil
+        }
+        return payload
+    }
+
+    private func extractImagePayload(from pb: NSPasteboard) -> ImagePayload? {
+        if let png = pb.data(forType: .png), !png.isEmpty,
+           let payload = makePNGPayload(from: png, isAlreadyPNG: true, suggestedLabel: nil) {
+            return payload
+        }
+        if let tiff = pb.data(forType: .tiff), !tiff.isEmpty,
+           let payload = makePNGPayload(from: tiff, suggestedLabel: nil) {
+            return payload
+        }
+        if let filePayload = extractImageFileURLPayload(from: pb) {
+            return filePayload
+        }
+        return nil
+    }
+
+    private func makePNGPayload(from rawData: Data, isAlreadyPNG: Bool = false, suggestedLabel: String?) -> ImagePayload? {
+        let maxBytes = max(1, settings.maxImageMegabytes) * 1_024 * 1_024
+
+        guard let rep = NSBitmapImageRep(data: rawData) else {
+            return nil
+        }
+
+        let pngData: Data
+        if isAlreadyPNG {
+            pngData = rawData
+        } else if let encoded = rep.representation(using: .png, properties: [:]) {
+            pngData = encoded
+        } else {
+            return nil
+        }
+
+        guard !pngData.isEmpty, pngData.count <= maxBytes else { return nil }
+
+        let width = rep.pixelsWide > 0 ? rep.pixelsWide : Int(rep.size.width)
+        let height = rep.pixelsHigh > 0 ? rep.pixelsHigh : Int(rep.size.height)
+        guard width > 0, height > 0 else { return nil }
+
+        return ImagePayload(pngData: pngData, width: width, height: height, suggestedLabel: suggestedLabel)
+    }
+
+    private struct RichMetadata {
+        let fontSummary: String?
+        let backgroundHex: String?
+    }
+
+    private func extractRichMetadata(rtfData: Data?, htmlData: Data?) -> RichMetadata {
+        var docAttrs: NSDictionary?
+        let attr: NSAttributedString?
+        if let rtfData,
+           let parsed = try? NSAttributedString(
+               data: rtfData,
+               options: [.documentType: NSAttributedString.DocumentType.rtf],
+               documentAttributes: &docAttrs
+           ) {
+            attr = parsed
+        } else if let htmlData,
+                  let parsed = try? NSAttributedString(
+                      data: htmlData,
+                      options: [
+                          .documentType: NSAttributedString.DocumentType.html,
+                          .characterEncoding: String.Encoding.utf8.rawValue
+                      ],
+                      documentAttributes: &docAttrs
+                  ) {
+            attr = parsed
+        } else {
+            attr = nil
+        }
+
+        var fontSummary: String?
+        var bgColor: NSColor? = docAttrs?[NSAttributedString.DocumentAttributeKey.backgroundColor] as? NSColor
+
+        if let attr, attr.length > 0 {
+            var selectedFont: NSFont?
+            let nsString = attr.string as NSString
+            var idx = 0
+            while idx < attr.length {
+                var range = NSRange(location: 0, length: 0)
+                let attrs = attr.attributes(at: idx, effectiveRange: &range)
+                let slice = nsString.substring(with: range)
+                if !slice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if selectedFont == nil, let font = attrs[.font] as? NSFont {
+                        selectedFont = font
+                    }
+                    if bgColor == nil, let runBg = attrs[.backgroundColor] as? NSColor {
+                        bgColor = runBg
+                    }
+                    if selectedFont != nil && bgColor != nil {
+                        break
+                    }
+                }
+                idx = NSMaxRange(range)
+            }
+
+            if let font = selectedFont {
+                let name = font.displayName ?? font.familyName ?? font.fontName
+                let size = Int(round(font.pointSize))
+                fontSummary = size > 0 ? "\(name) · \(size)pt" : name
+            }
+        }
+
+        // Convert non-transparent background color to hex for faithful visual cards
+        var backgroundHex: String?
+        if let bgColor, let rgb = bgColor.usingColorSpace(.sRGB), rgb.alphaComponent > 0.15 {
+            let r = Int(round(max(0, min(1, rgb.redComponent)) * 255))
+            let g = Int(round(max(0, min(1, rgb.greenComponent)) * 255))
+            let b = Int(round(max(0, min(1, rgb.blueComponent)) * 255))
+            // Ignore pure white since neutral light cards already adapt nicely
+            if !(r >= 250 && g >= 250 && b >= 250) {
+                backgroundHex = String(format: "#%02X%02X%02X", r, g, b)
+            }
+        }
+
+        return RichMetadata(fontSummary: fontSummary, backgroundHex: backgroundHex)
+    }
+
+    private func sha256Hex(of data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func ensureMediaDirectoryExists() {
+        try? FileManager.default.createDirectory(at: mediaDirectoryURL, withIntermediateDirectories: true)
+    }
+
+    private func addOrPromoteText(
+        text: String,
+        rtfData: Data?,
+        htmlData: Data?,
+        sourceAppName: String?,
+        sourceBundleID: String?
+    ) {
+        let now = Date()
+        let isRich = (rtfData != nil && !(rtfData?.isEmpty ?? true)) || (htmlData != nil && !(htmlData?.isEmpty ?? true))
+
+        var hashInput = Data(text.utf8)
+        if let rtfData { hashInput.append(rtfData) }
+        if let htmlData { hashInput.append(htmlData) }
+        let hash = sha256Hex(of: hashInput)
+
+        if let existingIndex = items.firstIndex(where: {
+            $0.kind != .image && ($0.contentHash == hash || (!isRich && !$0.isRichText && $0.text == text))
+        }) {
             var existing = items.remove(at: existingIndex)
             existing.copiedAt = now
-            if let sourceAppName, !sourceAppName.isEmpty {
-                existing.sourceAppName = sourceAppName
-            }
-            if let sourceBundleID, !sourceBundleID.isEmpty {
-                existing.sourceBundleID = sourceBundleID
-            }
+            if let sourceAppName, !sourceAppName.isEmpty { existing.sourceAppName = sourceAppName }
+            if let sourceBundleID, !sourceBundleID.isEmpty { existing.sourceBundleID = sourceBundleID }
             items.insert(existing, at: 0)
+            sortItems()
+            let removed = trimHistory()
+            cleanupMedia(for: removed)
+            scheduleSave()
+            onClipCaptured?(existing)
         } else {
-            let newItem = ClipItem(
+            let itemID = UUID()
+            var rtfFilename: String?
+            var htmlFilename: String?
+            var byteSize = text.utf8.count
+            var fontSummary: String?
+            var cardBackgroundHex: String?
+
+            if isRich {
+                ensureMediaDirectoryExists()
+                if let rtfData {
+                    let file = "\(itemID.uuidString).rtf"
+                    try? rtfData.write(to: mediaDirectoryURL.appendingPathComponent(file), options: .atomic)
+                    rtfFilename = file
+                    byteSize += rtfData.count
+                }
+                if let htmlData {
+                    let file = "\(itemID.uuidString).html"
+                    try? htmlData.write(to: mediaDirectoryURL.appendingPathComponent(file), options: .atomic)
+                    htmlFilename = file
+                    byteSize += htmlData.count
+                }
+                let metadata = extractRichMetadata(rtfData: rtfData, htmlData: htmlData)
+                fontSummary = metadata.fontSummary
+                cardBackgroundHex = metadata.backgroundHex
+            }
+
+            let tempItem = ClipItem(
+                id: itemID,
+                kind: isRich ? .richText : .text,
                 text: text,
                 copiedAt: now,
                 isPinned: false,
                 sourceAppName: sourceAppName,
-                sourceBundleID: sourceBundleID
+                sourceBundleID: sourceBundleID,
+                rtfFilename: rtfFilename,
+                htmlFilename: htmlFilename,
+                fontSummary: fontSummary,
+                cardBackgroundHex: cardBackgroundHex,
+                byteSize: byteSize,
+                contentHash: hash
             )
-            items.insert(newItem, at: 0)
-        }
 
-        sortItems()
-        trimHistory()
-        scheduleSave()
+            var finalItem = tempItem
+            if settings.autoCategorize {
+                finalItem.categoryID = suggestedCategoryID(for: tempItem)
+            }
+            items.insert(finalItem, at: 0)
+            sortItems()
+            let removed = trimHistory()
+            cleanupMedia(for: removed)
+            scheduleSave()
+            onClipCaptured?(finalItem)
+        }
     }
 
-    // MARK: - Actions
+    private func addOrPromoteImage(
+        pngData: Data,
+        width: Int,
+        height: Int,
+        fallbackLabel: String?,
+        sourceAppName: String?,
+        sourceBundleID: String?
+    ) {
+        let now = Date()
+        let hash = sha256Hex(of: pngData)
 
-    func filteredItems(search: String, filter: ClipFilter) -> [ClipItem] {
+        if let existingIndex = items.firstIndex(where: { $0.isImage && $0.contentHash == hash }) {
+            var existing = items.remove(at: existingIndex)
+            existing.copiedAt = now
+            if let sourceAppName, !sourceAppName.isEmpty { existing.sourceAppName = sourceAppName }
+            if let sourceBundleID, !sourceBundleID.isEmpty { existing.sourceBundleID = sourceBundleID }
+            items.insert(existing, at: 0)
+            sortItems()
+            let removed = trimHistory()
+            cleanupMedia(for: removed)
+            scheduleSave()
+            onClipCaptured?(existing)
+        } else {
+            ensureMediaDirectoryExists()
+            let itemID = UUID()
+            let filename = "\(itemID.uuidString).png"
+            let url = mediaDirectoryURL.appendingPathComponent(filename)
+            do {
+                try pngData.write(to: url, options: .atomic)
+            } catch {
+                return
+            }
+
+            if let nsImage = NSImage(data: pngData) {
+                imageCache.setObject(nsImage, forKey: filename as NSString)
+            }
+
+            let categoryID: String? = {
+                guard settings.autoCategorize,
+                      categories.contains(where: { $0.id == ClipCategory.imagesID }) else { return nil }
+                return ClipCategory.imagesID
+            }()
+
+            let newItem = ClipItem(
+                id: itemID,
+                kind: .image,
+                text: fallbackLabel ?? "",
+                copiedAt: now,
+                isPinned: false,
+                sourceAppName: sourceAppName,
+                sourceBundleID: sourceBundleID,
+                customLabel: fallbackLabel,
+                categoryID: categoryID,
+                imageFilename: filename,
+                imageWidth: width,
+                imageHeight: height,
+                byteSize: pngData.count,
+                contentHash: hash
+            )
+            items.insert(newItem, at: 0)
+            sortItems()
+            let removed = trimHistory()
+            cleanupMedia(for: removed)
+            scheduleSave()
+            onClipCaptured?(newItem)
+        }
+    }
+
+    private func suggestedCategoryID(for item: ClipItem) -> String? {
+        func valid(_ id: String) -> String? {
+            categories.contains(where: { $0.id == id }) ? id : nil
+        }
+
+        if item.isImage {
+            return valid(ClipCategory.imagesID)
+        }
+        if item.isLink {
+            return valid(ClipCategory.linksID)
+        }
+        if item.looksLikeCode {
+            return valid(ClipCategory.codeID)
+        }
+        return nil
+    }
+
+    // MARK: - Media Access
+
+    func image(for item: ClipItem) -> NSImage? {
+        guard let filename = item.imageFilename else { return nil }
+        if let cached = imageCache.object(forKey: filename as NSString) {
+            return cached
+        }
+        let url = mediaDirectoryURL.appendingPathComponent(filename)
+        guard let data = try? Data(contentsOf: url),
+              let image = NSImage(data: data) else {
+            return nil
+        }
+        imageCache.setObject(image, forKey: filename as NSString)
+        return image
+    }
+
+    func attributedString(for item: ClipItem, allowHTMLParsing: Bool = true) -> NSAttributedString? {
+        guard item.isRichText else { return nil }
+        let cacheKey = item.id.uuidString as NSString
+        if let cached = richTextCache.object(forKey: cacheKey) {
+            return cached
+        }
+        if allowHTMLParsing && failedRichTextIDs.contains(item.id) {
+            return nil
+        }
+
+        var loaded: NSAttributedString?
+
+        if let rtfFile = item.rtfFilename {
+            let url = mediaDirectoryURL.appendingPathComponent(rtfFile)
+            if let data = try? Data(contentsOf: url) {
+                loaded = try? NSAttributedString(
+                    data: data,
+                    options: [.documentType: NSAttributedString.DocumentType.rtf],
+                    documentAttributes: nil
+                )
+            }
+        }
+
+        // Only invoke WebKit's HTML importer when explicitly allowed (single-item detail pane),
+        // never synchronously for every row/card in a scrolling list or tab switch.
+        if loaded == nil, allowHTMLParsing, let htmlFile = item.htmlFilename {
+            let url = mediaDirectoryURL.appendingPathComponent(htmlFile)
+            if let data = try? Data(contentsOf: url) {
+                loaded = try? NSAttributedString(
+                    data: data,
+                    options: [
+                        .documentType: NSAttributedString.DocumentType.html,
+                        .characterEncoding: String.Encoding.utf8.rawValue
+                    ],
+                    documentAttributes: nil
+                )
+            }
+        }
+
+        if let loaded {
+            richTextCache.setObject(loaded, forKey: cacheKey)
+        } else if allowHTMLParsing {
+            failedRichTextIDs.insert(item.id)
+        }
+        return loaded
+    }
+
+    func appIcon(for bundleID: String?) -> NSImage? {
+        guard let bundleID, !bundleID.isEmpty else { return nil }
+        let key = bundleID as NSString
+        if let cached = appIconCache.object(forKey: key) {
+            return cached
+        }
+        if missingAppIconBundleIDs.contains(bundleID) {
+            return nil
+        }
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            missingAppIconBundleIDs.insert(bundleID)
+            return nil
+        }
+        let rawIcon = NSWorkspace.shared.icon(forFile: appURL.path)
+        let targetSize = NSSize(width: 40, height: 40)
+        let resized = NSImage(size: targetSize)
+        resized.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        rawIcon.draw(in: NSRect(origin: .zero, size: targetSize), from: .zero, operation: .sourceOver, fraction: 1.0)
+        resized.unlockFocus()
+        appIconCache.setObject(resized, forKey: key)
+        return resized
+    }
+
+    func cardAttributedPreview(for item: ClipItem) -> AttributedString? {
+        // Pure links render much cleaner and faster as plain URL text (avoids WebKit HTML stalls).
+        guard item.isRichText, !item.isLink else { return nil }
+        if let cached = cardPreviewCache[item.id] {
+            return cached
+        }
+        if failedCardPreviewIDs.contains(item.id) {
+            return nil
+        }
+        guard let nsAttr = attributedString(for: item, allowHTMLParsing: false), nsAttr.length > 0 else {
+            failedCardPreviewIDs.insert(item.id)
+            return nil
+        }
+
+        let maxLen = 220
+        let scale = CGFloat(settings.fontScale)
+        let slice = nsAttr.attributedSubstring(from: NSRange(location: 0, length: min(nsAttr.length, maxLen)))
+        var result = AttributedString(slice.string)
+
+        slice.enumerateAttributes(in: NSRange(location: 0, length: slice.length), options: []) { attrs, nsRange, _ in
+            guard let stringRange = Range(nsRange, in: slice.string),
+                  let lower = AttributedString.Index(stringRange.lowerBound, within: result),
+                  let upper = AttributedString.Index(stringRange.upperBound, within: result) else {
+                return
+            }
+            let attrRange = lower..<upper
+            if let nsFont = attrs[.font] as? NSFont {
+                let traits = nsFont.fontDescriptor.symbolicTraits
+                let isMono = traits.contains(.monoSpace)
+                let isBold = traits.contains(.bold)
+                let isItalic = traits.contains(.italic)
+                var font = Font.system(
+                    size: (isMono ? 13.0 : 13.5) * scale,
+                    weight: isBold ? .semibold : .regular,
+                    design: isMono ? .monospaced : .default
+                )
+                if isItalic { font = font.italic() }
+                result[attrRange].font = font
+            }
+            if let nsColor = attrs[.foregroundColor] as? NSColor,
+               let rgb = nsColor.usingColorSpace(.sRGB),
+               rgb.alphaComponent > 0.12 {
+                result[attrRange].foregroundColor = Color(nsColor: rgb)
+            }
+        }
+
+        if cardPreviewCache.count > 160 {
+            cardPreviewCache.removeAll(keepingCapacity: true)
+        }
+        cardPreviewCache[item.id] = result
+        return result
+    }
+
+    func openImageInPreview(_ item: ClipItem) {
+        guard let filename = item.imageFilename else { return }
+        let url = mediaDirectoryURL.appendingPathComponent(filename)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func saveImageAs(_ item: ClipItem) {
+        guard let filename = item.imageFilename else { return }
+        let sourceURL = mediaDirectoryURL.appendingPathComponent(filename)
+        guard FileManager.default.fileExists(atPath: sourceURL.path) else { return }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        let baseName = item.customLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        panel.nameFieldStringValue = ((baseName?.isEmpty == false) ? baseName! : "ClipShelf-Image") + ".png"
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let dest = panel.url else { return }
+
+        do {
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: sourceURL, to: dest)
+            showToast("Image saved")
+        } catch {
+            showToast("Save failed")
+        }
+    }
+
+    // MARK: - Filtering
+
+    func filteredItems(search: String, filter: ClipFilter, categoryID: String? = nil) -> [ClipItem] {
         let trimmedQuery = search.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return items.filter { item in
+            if let categoryID, item.categoryID != categoryID {
+                return false
+            }
+
             switch filter {
             case .all:
                 break
             case .pinned:
                 if !item.isPinned { return false }
+            case .richText:
+                if !item.isRichText { return false }
+            case .images:
+                if !item.isImage { return false }
             case .links:
                 if !item.isLink { return false }
             case .snippets:
@@ -176,22 +723,50 @@ final class ClipboardStore: ObservableObject {
                 return true
             }
 
-            if item.text.localizedCaseInsensitiveContains(trimmedQuery) {
-                return true
-            }
-            if let label = item.customLabel, label.localizedCaseInsensitiveContains(trimmedQuery) {
-                return true
-            }
-            if let app = item.sourceAppName, app.localizedCaseInsensitiveContains(trimmedQuery) {
+            if item.text.localizedCaseInsensitiveContains(trimmedQuery) { return true }
+            if let label = item.customLabel, label.localizedCaseInsensitiveContains(trimmedQuery) { return true }
+            if let app = item.sourceAppName, app.localizedCaseInsensitiveContains(trimmedQuery) { return true }
+            if let font = item.fontSummary, font.localizedCaseInsensitiveContains(trimmedQuery) { return true }
+            if let cat = category(for: item.categoryID), cat.name.localizedCaseInsensitiveContains(trimmedQuery) { return true }
+            if item.isImage && ("image".contains(trimmedQuery.lowercased()) || "photo".contains(trimmedQuery.lowercased())) {
                 return true
             }
             return false
         }
     }
 
-    func copyToPasteboard(_ item: ClipItem, playFeedback: Bool = true) {
+    // MARK: - Clip Actions
+
+    func copyToPasteboard(_ item: ClipItem, asPlainText: Bool = false, playFeedback: Bool = true) {
         pasteboard.clearContents()
-        pasteboard.setString(item.text, forType: .string)
+
+        if item.isImage, let filename = item.imageFilename {
+            let url = mediaDirectoryURL.appendingPathComponent(filename)
+            if let pngData = try? Data(contentsOf: url) {
+                pasteboard.setData(pngData, forType: .png)
+                if let image = NSImage(data: pngData), let tiffData = image.tiffRepresentation {
+                    pasteboard.setData(tiffData, forType: .tiff)
+                }
+            }
+        } else if asPlainText || !settings.preserveRichFormatting || !item.isRichText {
+            pasteboard.setString(item.text, forType: .string)
+        } else {
+            // Write exact rich representations + plain text fallback so colors, fonts, styles & links survive!
+            if let rtfFile = item.rtfFilename {
+                let url = mediaDirectoryURL.appendingPathComponent(rtfFile)
+                if let rtfData = try? Data(contentsOf: url) {
+                    pasteboard.setData(rtfData, forType: .rtf)
+                }
+            }
+            if let htmlFile = item.htmlFilename {
+                let url = mediaDirectoryURL.appendingPathComponent(htmlFile)
+                if let htmlData = try? Data(contentsOf: url) {
+                    pasteboard.setData(htmlData, forType: .html)
+                }
+            }
+            pasteboard.setString(item.text, forType: .string)
+        }
+
         lastObservedChangeCount = pasteboard.changeCount
 
         if let index = items.firstIndex(where: { $0.id == item.id }) {
@@ -204,7 +779,15 @@ final class ClipboardStore: ObservableObject {
             if settings.soundFeedback {
                 NSSound(named: "Tink")?.play()
             }
-            showToast("Copied to clipboard")
+            if item.isImage {
+                showToast("Image copied")
+            } else if asPlainText && item.isRichText {
+                showToast("Copied plain text")
+            } else if item.isRichText {
+                showToast("Copied with formatting")
+            } else {
+                showToast("Copied to clipboard")
+            }
         }
     }
 
@@ -217,34 +800,128 @@ final class ClipboardStore: ObservableObject {
         showToast(isNowPinned ? "Pinned" : "Unpinned")
     }
 
-    func updateItem(_ item: ClipItem, newText: String, newLabel: String?) {
+    func setCategory(_ categoryID: String?, for item: ClipItem) {
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[index].categoryID = categoryID
+        scheduleSave()
+        if let cat = category(for: categoryID) {
+            showToast("Moved to \(cat.name)")
+        } else {
+            showToast("Category removed")
+        }
+    }
+
+    func updateItem(_ item: ClipItem, newText: String, newLabel: String?, newCategoryID: String?) {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         let cleanedLabel = newLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        items[index].text = newText
         items[index].customLabel = (cleanedLabel?.isEmpty == true) ? nil : cleanedLabel
+        items[index].categoryID = newCategoryID
+
+        if !item.isImage && newText != items[index].text {
+            // If the user explicitly edited the plain text, clear stale RTF/HTML so pastes match their edits
+            cleanupMedia(for: [items[index]])
+            items[index].text = newText
+            items[index].kind = .text
+            items[index].rtfFilename = nil
+            items[index].htmlFilename = nil
+            items[index].fontSummary = nil
+            items[index].cardBackgroundHex = nil
+            items[index].byteSize = newText.utf8.count
+            items[index].contentHash = sha256Hex(of: Data(newText.utf8))
+            richTextCache.removeObject(forKey: item.id.uuidString as NSString)
+            cardPreviewCache.removeValue(forKey: item.id)
+            failedRichTextIDs.remove(item.id)
+            failedCardPreviewIDs.remove(item.id)
+        }
+
         scheduleSave()
         showToast("Saved changes")
     }
 
     func delete(_ item: ClipItem) {
         items.removeAll { $0.id == item.id }
+        cleanupMedia(for: [item])
         scheduleSave()
         showToast("Deleted clip")
     }
 
     func clearUnpinned() {
-        let before = items.count
+        let removed = items.filter { !$0.isPinned }
         items.removeAll { !$0.isPinned }
-        let removed = before - items.count
+        cleanupMedia(for: removed)
         scheduleSave()
-        showToast(removed > 0 ? "Cleared \(removed) item\(removed == 1 ? "" : "s")" : "No unpinned items")
+        showToast(removed.isEmpty ? "No unpinned items" : "Cleared \(removed.count) item\(removed.count == 1 ? "" : "s")")
     }
 
     func clearAll() {
+        let removed = items
         items.removeAll()
+        cleanupMedia(for: removed)
+        imageCache.removeAllObjects()
+        richTextCache.removeAllObjects()
+        cardPreviewCache.removeAll()
+        failedRichTextIDs.removeAll()
+        failedCardPreviewIDs.removeAll()
         scheduleSave()
         showToast("History cleared")
     }
+
+    // MARK: - Category Management
+
+    func category(for id: String?) -> ClipCategory? {
+        guard let id else { return nil }
+        return categories.first(where: { $0.id == id })
+    }
+
+    func itemCount(in categoryID: String) -> Int {
+        items.filter { $0.categoryID == categoryID }.count
+    }
+
+    func addCategory(name: String, symbolName: String, color: CategoryColor) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let newCategory = ClipCategory(
+            name: trimmed,
+            symbolName: symbolName,
+            color: color,
+            isBuiltIn: false
+        )
+        categories.append(newCategory)
+        saveCategories()
+        showToast("Added \"\(trimmed)\"")
+    }
+
+    func updateCategory(_ category: ClipCategory, name: String, symbolName: String, color: CategoryColor) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = categories.firstIndex(where: { $0.id == category.id }) else { return }
+        categories[index].name = trimmed
+        categories[index].symbolName = symbolName
+        categories[index].color = color
+        saveCategories()
+        showToast("Updated \"\(trimmed)\"")
+    }
+
+    func deleteCategory(_ category: ClipCategory) {
+        categories.removeAll { $0.id == category.id }
+        for index in items.indices where items[index].categoryID == category.id {
+            items[index].categoryID = nil
+        }
+        saveCategories()
+        scheduleSave()
+        showToast("Removed \"\(category.name)\"")
+    }
+
+    func resetDefaultCategories() {
+        var merged = categories
+        for builtIn in ClipCategory.defaultCategories where !merged.contains(where: { $0.id == builtIn.id }) {
+            merged.append(builtIn)
+        }
+        categories = merged
+        saveCategories()
+        showToast("Restored default categories")
+    }
+
+    // MARK: - Export & Finder
 
     func revealStorageInFinder() {
         ensureStorageDirectoryExists()
@@ -286,14 +963,18 @@ final class ClipboardStore: ObservableObject {
                 formatter.dateStyle = .medium
                 formatter.timeStyle = .short
                 let body = items.enumerated().map { idx, item in
+                    let catName = category(for: item.categoryID).map { "[\($0.name)]" }
                     let headerParts = [
                         "#\(idx + 1)",
                         item.isPinned ? "[PINNED]" : nil,
+                        catName,
+                        item.isImage ? "[IMAGE \(item.formattedImageDimensions ?? "")]" : nil,
                         item.customLabel,
                         formatter.string(from: item.copiedAt),
                         item.sourceAppName.map { "(\($0))" }
                     ].compactMap { $0 }.joined(separator: " ")
-                    return "\(headerParts)\n\(item.text)"
+                    let content = item.isImage ? (item.imageFilename ?? "(image)") : item.text
+                    return "\(headerParts)\n\(content)"
                 }.joined(separator: "\n\n---\n\n")
                 data = Data(body.utf8)
             }
@@ -314,15 +995,12 @@ final class ClipboardStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
     }
 
-    // MARK: - Helpers
+    // MARK: - Counts & Sorting
 
-    var unpinnedCount: Int {
-        items.filter { !$0.isPinned }.count
-    }
-
-    var pinnedCount: Int {
-        items.filter { $0.isPinned }.count
-    }
+    var unpinnedCount: Int { items.filter { !$0.isPinned }.count }
+    var pinnedCount: Int { items.filter { $0.isPinned }.count }
+    var imageCount: Int { items.filter { $0.isImage }.count }
+    var richTextCount: Int { items.filter { $0.isRichText }.count }
 
     private func sortItems() {
         items.sort { lhs, rhs in
@@ -333,13 +1011,39 @@ final class ClipboardStore: ObservableObject {
         }
     }
 
-    private func trimHistory() {
+    @discardableResult
+    private func trimHistory() -> [ClipItem] {
         let limit = max(10, settings.maxHistoryCount)
         var unpinnedSeen = 0
+        var removed: [ClipItem] = []
         items.removeAll { item in
             if item.isPinned { return false }
             unpinnedSeen += 1
-            return unpinnedSeen > limit
+            if unpinnedSeen > limit {
+                removed.append(item)
+                return true
+            }
+            return false
+        }
+        return removed
+    }
+
+    private func cleanupMedia(for removedItems: [ClipItem]) {
+        guard !removedItems.isEmpty else { return }
+        let filenames = removedItems.flatMap { [$0.imageFilename, $0.rtfFilename, $0.htmlFilename].compactMap { $0 } }
+        guard !filenames.isEmpty else { return }
+        for item in removedItems {
+            if let f = item.imageFilename { imageCache.removeObject(forKey: f as NSString) }
+            richTextCache.removeObject(forKey: item.id.uuidString as NSString)
+            cardPreviewCache.removeValue(forKey: item.id)
+            failedRichTextIDs.remove(item.id)
+            failedCardPreviewIDs.remove(item.id)
+        }
+        let dir = mediaDirectoryURL
+        storageQueue.async {
+            for file in filenames {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(file))
+            }
         }
     }
 
@@ -347,6 +1051,31 @@ final class ClipboardStore: ObservableObject {
 
     private func ensureStorageDirectoryExists() {
         try? FileManager.default.createDirectory(at: storageDirectoryURL, withIntermediateDirectories: true)
+    }
+
+    private func loadCategories() {
+        guard FileManager.default.fileExists(atPath: categoriesFileURL.path),
+              let data = try? Data(contentsOf: categoriesFileURL),
+              let decoded = try? JSONDecoder().decode([ClipCategory].self, from: data),
+              !decoded.isEmpty else {
+            self.categories = ClipCategory.defaultCategories
+            saveCategories()
+            return
+        }
+        self.categories = decoded
+    }
+
+    private func saveCategories() {
+        ensureStorageDirectoryExists()
+        let snapshot = categories
+        let url = categoriesFileURL
+        storageQueue.async {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted]
+            if let data = try? encoder.encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     private func loadHistory() {
@@ -358,9 +1087,8 @@ final class ClipboardStore: ObservableObject {
             let decoded = try decoder.decode([ClipItem].self, from: data)
             self.items = decoded
             sortItems()
-            trimHistory()
+            _ = trimHistory()
         } catch {
-            // Preserve the corrupted file as a backup rather than silently losing data
             let backupURL = storageDirectoryURL.appendingPathComponent("history-corrupt-\(Int(Date().timeIntervalSince1970)).json")
             try? FileManager.default.copyItem(at: historyFileURL, to: backupURL)
             self.items = []
@@ -382,7 +1110,7 @@ final class ClipboardStore: ObservableObject {
                     let data = try encoder.encode(snapshot)
                     try data.write(to: url, options: .atomic)
                 } catch {
-                    // Disk write failure ignored non-fatally; next change will retry
+                    // Non-fatal; next mutation retries
                 }
             }
         }
@@ -397,6 +1125,9 @@ final class ClipboardStore: ObservableObject {
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(items) {
             try? data.write(to: historyFileURL, options: .atomic)
+        }
+        if let catData = try? JSONEncoder().encode(categories) {
+            try? catData.write(to: categoriesFileURL, options: .atomic)
         }
     }
 
