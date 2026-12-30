@@ -232,7 +232,7 @@ extension View {
         if #available(macOS 14.0, *) {
             self.buttonBorderShape(.circle)
         } else {
-            self.buttonBorderShape(.capsule)
+            self.buttonBorderShape(.roundedRectangle)
         }
     }
 
