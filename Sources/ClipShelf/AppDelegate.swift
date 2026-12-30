@@ -298,23 +298,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // Crisp dropdown slide from beneath the menu bar clipboard icon
-        let startFrame = NSRect(
-            x: targetOrigin.x,
-            y: targetOrigin.y + 12,
-            width: DesignMetrics.quickMenuWidth,
-            height: targetHeight
-        )
-        menuPanel.setFrame(startFrame, display: true)
+        // Crisp GPU-smooth origin slide from beneath the menu bar icon (no per-frame resize relayout)
+        let startOrigin = NSPoint(x: targetOrigin.x, y: targetOrigin.y + 10)
+        menuPanel.setFrame(targetFrame, display: false)
+        menuPanel.setFrameOrigin(startOrigin)
         menuPanel.alphaValue = 0.0
         NSApp.activate(ignoringOtherApps: true)
         menuPanel.makeKeyAndOrderFront(nil)
 
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.24
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+            context.duration = 0.18
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
             menuPanel.animator().alphaValue = 1.0
-            menuPanel.animator().setFrame(targetFrame, display: true)
+            menuPanel.animator().setFrameOrigin(targetOrigin)
         }
     }
 
@@ -329,19 +325,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         isAnimatingQuickMenuClose = true
-        let startFrame = menuPanel.frame
-        let endFrame = NSRect(x: startFrame.minX, y: startFrame.minY + 10, width: startFrame.width, height: startFrame.height)
+        let startOrigin = menuPanel.frame.origin
+        let endOrigin = NSPoint(x: startOrigin.x, y: startOrigin.y + 8)
 
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.15
+            context.duration = 0.12
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             menuPanel.animator().alphaValue = 0.0
-            menuPanel.animator().setFrame(endFrame, display: true)
+            menuPanel.animator().setFrameOrigin(endOrigin)
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isAnimatingQuickMenuClose else { return }
                 menuPanel.orderOut(nil)
-                menuPanel.setFrame(startFrame, display: false)
+                menuPanel.setFrameOrigin(startOrigin)
                 menuPanel.alphaValue = 1.0
                 self.isAnimatingQuickMenuClose = false
             }
@@ -621,28 +617,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             }
             if flags.isEmpty {
+                let isGrid = quickMenuViewModel.selectedTab.isGridLayout
                 switch event.keyCode {
                 case 123: // Left
-                    guard quickMenuViewModel.searchText.isEmpty else { return event }
-                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
-                        quickMenuViewModel.moveSelection(delta: -1, in: items)
-                    }
+                    guard isGrid, quickMenuViewModel.searchText.isEmpty else { return event }
+                    quickMenuViewModel.moveSelection(delta: -1, in: items)
                     return nil
                 case 124: // Right
-                    guard quickMenuViewModel.searchText.isEmpty else { return event }
-                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
-                        quickMenuViewModel.moveSelection(delta: 1, in: items)
-                    }
+                    guard isGrid, quickMenuViewModel.searchText.isEmpty else { return event }
+                    quickMenuViewModel.moveSelection(delta: 1, in: items)
                     return nil
-                case 125: // Down (next row in 2-column grid)
-                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
-                        quickMenuViewModel.moveSelection(delta: 2, in: items)
-                    }
+                case 125: // Down
+                    quickMenuViewModel.moveSelection(delta: isGrid ? 2 : 1, in: items)
                     return nil
-                case 126: // Up (previous row in 2-column grid)
-                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
-                        quickMenuViewModel.moveSelection(delta: -2, in: items)
-                    }
+                case 126: // Up
+                    quickMenuViewModel.moveSelection(delta: isGrid ? -2 : -1, in: items)
                     return nil
                 default:
                     break

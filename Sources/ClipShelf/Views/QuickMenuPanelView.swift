@@ -5,6 +5,10 @@ enum QuickMenuTab: Equatable, Hashable {
     case all
     case pinned
     case category(String)
+
+    var isGridLayout: Bool {
+        self == .all
+    }
 }
 
 @MainActor
@@ -12,11 +16,10 @@ final class QuickMenuViewModel: ObservableObject {
     @Published var searchText: String = ""
     @Published var selectedTab: QuickMenuTab = .all
     @Published var isPinnedOpen: Bool = false
-    @Published var cardsRevealed: Bool = false
+    @Published var isContentVisible: Bool = false
     @Published var activeItemID: UUID?
     @Published var hoveredItemID: UUID?
     @Published var copiedItemID: UUID?
-    @Published var pressedItemID: UUID?
     @Published var openSessionID: Int = 0
     @Published var focusSearchTrigger: Int = 0
     @Published var newCategoryDraft: CategoryEditorDraft?
@@ -27,23 +30,12 @@ final class QuickMenuViewModel: ObservableObject {
     }
 
     func prepareForOpen(firstItemID: UUID?) {
-        cardsRevealed = false
+        isContentVisible = true
         copiedItemID = nil
-        pressedItemID = nil
         hoveredItemID = nil
         activeItemID = firstItemID
         openSessionID += 1
         focusSearchTrigger += 1
-    }
-
-    func revealCards(reduceMotion: Bool) {
-        if reduceMotion {
-            cardsRevealed = true
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
-            self?.cardsRevealed = true
-        }
     }
 
     func filteredItems(from store: ClipboardStore) -> [ClipItem] {
@@ -96,8 +88,8 @@ struct QuickMenuPanelView: View {
     @Namespace private var tabNamespace
 
     private let columns: [GridItem] = [
-        GridItem(.flexible(minimum: 150), spacing: 12),
-        GridItem(.flexible(minimum: 150), spacing: 12)
+        GridItem(.flexible(minimum: 150), spacing: 11),
+        GridItem(.flexible(minimum: 150), spacing: 11)
     ]
 
     private static let timeFormatter: DateFormatter = {
@@ -106,6 +98,19 @@ struct QuickMenuPanelView: View {
         formatter.timeStyle = .short
         return formatter
     }()
+
+    private static let shortDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d/M/yyyy"
+        return formatter
+    }()
+
+    private func formattedDate(for date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return Self.timeFormatter.string(from: date)
+        }
+        return Self.shortDateFormatter.string(from: date)
+    }
 
     private var visibleItems: [ClipItem] {
         viewModel.filteredItems(from: store)
@@ -125,61 +130,16 @@ struct QuickMenuPanelView: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVGrid(columns: columns, spacing: 12) {
-                                ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
-                                    PasteNowCardView(
-                                        item: item,
-                                        category: store.category(for: item.categoryID),
-                                        thumbnail: item.isImage ? store.image(for: item) : nil,
-                                        richAttributedPreview: item.isRichText ? cardAttributedPreview(for: item) : nil,
-                                        shortcutNumber: index < 9 ? index + 1 : nil,
-                                        timeText: Self.timeFormatter.string(from: item.copiedAt),
-                                        isActive: viewModel.activeItemID == item.id,
-                                        isHovered: viewModel.hoveredItemID == item.id,
-                                        isCopied: viewModel.copiedItemID == item.id,
-                                        isPressed: viewModel.pressedItemID == item.id,
-                                        reduceMotion: reduceMotion,
-                                        onTap: {
-                                            let optionHeld = NSApp.currentEvent?.modifierFlags.contains(.option) == true
-                                            onSelectItem(item, optionHeld)
-                                        },
-                                        onPin: {
-                                            withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
-                                                store.togglePin(item)
-                                            }
-                                        },
-                                        onHoverChange: { hovering in
-                                            if hovering {
-                                                withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
-                                                    viewModel.hoveredItemID = item.id
-                                                    viewModel.activeItemID = item.id
-                                                }
-                                            } else if viewModel.hoveredItemID == item.id {
-                                                viewModel.hoveredItemID = nil
-                                            }
-                                        }
-                                    )
-                                    .contextMenu {
-                                        cardContextMenu(for: item)
-                                    }
-                                    .id(item.id)
-                                    .opacity((viewModel.cardsRevealed || reduceMotion) ? 1.0 : 0.0)
-                                    .offset(y: (viewModel.cardsRevealed || reduceMotion) ? 0 : 12)
-                                    .scaleEffect((viewModel.cardsRevealed || reduceMotion) ? 1.0 : 0.94)
-                                    .animation(
-                                        DesignMetrics.cascadeSpring(index: index, reduceMotion: reduceMotion),
-                                        value: viewModel.cardsRevealed
-                                    )
-                                }
+                            if viewModel.selectedTab.isGridLayout {
+                                gridContent
+                            } else {
+                                listContent
                             }
-                            .padding(12)
                         }
                         .clipSoftScrollEdge()
                         .onChange(of: viewModel.activeItemID) { newID in
                             if let newID {
-                                withAnimation(DesignMetrics.gentleEase(reduceMotion: reduceMotion)) {
-                                    proxy.scrollTo(newID, anchor: .center)
-                                }
+                                proxy.scrollTo(newID, anchor: .center)
                             }
                         }
                     }
@@ -192,14 +152,8 @@ struct QuickMenuPanelView: View {
         .frame(width: DesignMetrics.quickMenuWidth, height: 616)
         .clipShape(RoundedRectangle(cornerRadius: DesignMetrics.quickMenuCornerRadius, style: .continuous))
         .clipSpecularBorder(cornerRadius: DesignMetrics.quickMenuCornerRadius)
-        .onAppear {
-            viewModel.revealCards(reduceMotion: reduceMotion)
-        }
-        .onChange(of: viewModel.openSessionID) { _ in
-            viewModel.revealCards(reduceMotion: reduceMotion)
-        }
         .onChange(of: viewModel.focusSearchTrigger) { _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
                 isSearchFocused = true
             }
         }
@@ -207,9 +161,7 @@ struct QuickMenuPanelView: View {
             viewModel.activeItemID = visibleItems.first?.id
         }
         .onChange(of: viewModel.selectedTab) { _ in
-            withAnimation(DesignMetrics.morphSpring(reduceMotion: reduceMotion)) {
-                viewModel.activeItemID = visibleItems.first?.id
-            }
+            viewModel.activeItemID = visibleItems.first?.id
         }
         .sheet(item: $viewModel.newCategoryDraft) { draft in
             CategoryEditorSheet(
@@ -238,15 +190,91 @@ struct QuickMenuPanelView: View {
         }
     }
 
+    // MARK: - Grid Layout (All Tab Only)
+
+    private var gridContent: some View {
+        LazyVGrid(columns: columns, spacing: 11) {
+            ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
+                PasteNowGridCardView(
+                    item: item,
+                    category: store.category(for: item.categoryID),
+                    appIcon: store.appIcon(for: item.sourceBundleID),
+                    thumbnail: item.isImage ? store.image(for: item) : nil,
+                    richAttributedPreview: item.isRichText ? store.cardAttributedPreview(for: item) : nil,
+                    shortcutNumber: index < 9 ? index + 1 : nil,
+                    timeText: formattedDate(for: item.copiedAt),
+                    isActive: viewModel.activeItemID == item.id,
+                    isHovered: viewModel.hoveredItemID == item.id,
+                    isCopied: viewModel.copiedItemID == item.id,
+                    onTap: {
+                        let optionHeld = NSApp.currentEvent?.modifierFlags.contains(.option) == true
+                        onSelectItem(item, optionHeld)
+                    },
+                    onPin: {
+                        store.togglePin(item)
+                    },
+                    onHoverChange: { hovering in
+                        if hovering {
+                            viewModel.hoveredItemID = item.id
+                            viewModel.activeItemID = item.id
+                        } else if viewModel.hoveredItemID == item.id {
+                            viewModel.hoveredItemID = nil
+                        }
+                    }
+                )
+                .contextMenu { cardContextMenu(for: item) }
+                .id(item.id)
+            }
+        }
+        .padding(12)
+        .transition(.opacity)
+    }
+
+    // MARK: - List Layout (Pinned & All Category Tabs)
+
+    private var listContent: some View {
+        LazyVStack(spacing: 9) {
+            ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
+                PasteNowListCardView(
+                    item: item,
+                    appIcon: store.appIcon(for: item.sourceBundleID),
+                    thumbnail: item.isImage ? store.image(for: item) : nil,
+                    richAttributedPreview: item.isRichText ? store.cardAttributedPreview(for: item) : nil,
+                    shortcutNumber: index < 9 ? index + 1 : nil,
+                    dateText: formattedDate(for: item.copiedAt),
+                    isActive: viewModel.activeItemID == item.id,
+                    isHovered: viewModel.hoveredItemID == item.id,
+                    isCopied: viewModel.copiedItemID == item.id,
+                    onTap: {
+                        let optionHeld = NSApp.currentEvent?.modifierFlags.contains(.option) == true
+                        onSelectItem(item, optionHeld)
+                    },
+                    onPin: {
+                        store.togglePin(item)
+                    },
+                    onHoverChange: { hovering in
+                        if hovering {
+                            viewModel.hoveredItemID = item.id
+                            viewModel.activeItemID = item.id
+                        } else if viewModel.hoveredItemID == item.id {
+                            viewModel.hoveredItemID = nil
+                        }
+                    }
+                )
+                .contextMenu { cardContextMenu(for: item) }
+                .id(item.id)
+            }
+        }
+        .padding(12)
+        .transition(.opacity)
+    }
+
     // MARK: - Top Toolbar
 
     private var topToolbar: some View {
         HStack(spacing: 10) {
-            // Pin-open toggle (keeps dropdown open while copying multiple clips)
             Button {
-                withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
-                    viewModel.isPinnedOpen.toggle()
-                }
+                viewModel.isPinnedOpen.toggle()
             } label: {
                 Image(systemName: viewModel.isPinnedOpen ? "pin.fill" : "pin")
                     .font(.system(size: 14, weight: .medium))
@@ -262,7 +290,6 @@ struct QuickMenuPanelView: View {
             .buttonStyle(.plain)
             .help(viewModel.isPinnedOpen ? "Unpin dropdown (auto-hide on click outside)" : "Keep dropdown open")
 
-            // Rounded search bar
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12.5, weight: .medium))
@@ -275,16 +302,13 @@ struct QuickMenuPanelView: View {
 
                 if !viewModel.searchText.isEmpty {
                     Button {
-                        withAnimation(DesignMetrics.gentleEase(reduceMotion: reduceMotion)) {
-                            viewModel.searchText = ""
-                        }
+                        viewModel.searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12.5))
                             .foregroundColor(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .transition(.scale.combined(with: .opacity))
                 }
             }
             .padding(.horizontal, 11)
@@ -298,7 +322,6 @@ struct QuickMenuPanelView: View {
                     .stroke(Color.primary.opacity(0.12), lineWidth: 1)
             )
 
-            // Settings button
             Button(action: onOpenSettings) {
                 Image(systemName: "gearshape")
                     .font(.system(size: 14.5, weight: .medium))
@@ -429,7 +452,7 @@ struct QuickMenuPanelView: View {
     private var bottomBar: some View {
         HStack(spacing: 10) {
             Button(action: onOpenFullPanel) {
-                Image(systemName: "square.grid.2x2")
+                Image(systemName: viewModel.selectedTab.isGridLayout ? "square.grid.2x2" : "list.bullet.rectangle")
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundColor(.secondary)
                     .frame(width: 26, height: 24)
@@ -446,7 +469,7 @@ struct QuickMenuPanelView: View {
                         .font(.system(size: 11))
                         .foregroundColor(.orange)
                 }
-                Text("\(store.items.count) item\(store.items.count == 1 ? "" : "s")")
+                Text("\(visibleItems.count) item\(visibleItems.count == 1 ? "" : "s")")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundColor(store.isPaused ? .orange : .secondary)
                     .clipNumericTransition()
@@ -456,9 +479,7 @@ struct QuickMenuPanelView: View {
 
             HStack(spacing: 4) {
                 Button {
-                    withAnimation(DesignMetrics.snappySpring(reduceMotion: reduceMotion)) {
-                        store.isPaused.toggle()
-                    }
+                    store.isPaused.toggle()
                 } label: {
                     Image(systemName: store.isPaused ? "play.fill" : "pause.fill")
                         .font(.system(size: 10.5))
@@ -568,53 +589,195 @@ struct QuickMenuPanelView: View {
             Label("Delete", systemImage: "trash")
         }
     }
+}
 
-    // MARK: - Rich Text Card Preview Conversion
+// MARK: - 1. Horizontal List Card View (Pinned & All Category Tabs)
 
-    private func cardAttributedPreview(for item: ClipItem) -> AttributedString? {
-        guard let nsAttr = store.attributedString(for: item), nsAttr.length > 0 else {
-            return nil
+private struct PasteNowListCardView: View {
+    let item: ClipItem
+    let appIcon: NSImage?
+    let thumbnail: NSImage?
+    let richAttributedPreview: AttributedString?
+    let shortcutNumber: Int?
+    let dateText: String
+    let isActive: Bool
+    let isHovered: Bool
+    let isCopied: Bool
+    let onTap: () -> Void
+    let onPin: () -> Void
+    let onHoverChange: (Bool) -> Void
+
+    private var customBgColor: Color? {
+        guard let hex = item.cardBackgroundHex else { return nil }
+        return CardColorParser.parse(hex)?.color
+    }
+
+    private var isDarkCard: Bool {
+        guard let hex = item.cardBackgroundHex, let p = CardColorParser.parse(hex) else { return false }
+        return ((0.299 * p.r) + (0.587 * p.g) + (0.114 * p.b)) < 0.50
+    }
+
+    private var secondaryColor: Color {
+        isDarkCard ? Color.white.opacity(0.68) : Color.primary.opacity(0.45)
+    }
+
+    private var borderColor: Color {
+        if isCopied { return .green }
+        if isActive { return .purple }
+        if isHovered { return Color.purple.opacity(0.55) }
+        return Color.primary.opacity(0.10)
+    }
+
+    private var borderWidth: CGFloat {
+        (isCopied || isActive) ? 2.0 : (isHovered ? 1.4 : 0.8)
+    }
+
+    private var primaryTitle: String {
+        if let label = item.customLabel, !label.isEmpty {
+            return label
         }
+        if item.isImage {
+            return item.formattedImageDimensions.map { "Image (\($0))" } ?? "Copied Image"
+        }
+        let firstLine = item.text
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty }) ?? item.previewTitle
+        return firstLine
+    }
 
-        let maxLen = 220
-        let slice = nsAttr.attributedSubstring(from: NSRange(location: 0, length: min(nsAttr.length, maxLen)))
-        var result = AttributedString(slice.string)
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
-        slice.enumerateAttributes(in: NSRange(location: 0, length: slice.length), options: []) { attrs, nsRange, _ in
-            guard let stringRange = Range(nsRange, in: slice.string),
-                  let lower = AttributedString.Index(stringRange.lowerBound, within: result),
-                  let upper = AttributedString.Index(stringRange.upperBound, within: result) else {
-                return
+        ZStack {
+            if let customBgColor {
+                customBgColor
+            } else {
+                Color(NSColor.controlBackgroundColor).opacity(0.72)
             }
-            let attrRange = lower..<upper
-            if let nsFont = attrs[.font] as? NSFont {
-                let traits = nsFont.fontDescriptor.symbolicTraits
-                let isMono = traits.contains(.monoSpace)
-                let isBold = traits.contains(.bold)
-                let isItalic = traits.contains(.italic)
-                var font = Font.system(
-                    size: isMono ? 11.5 : 12.2,
-                    weight: isBold ? .semibold : .regular,
-                    design: isMono ? .monospaced : .default
-                )
-                if isItalic { font = font.italic() }
-                result[attrRange].font = font
+
+            HStack(alignment: .center, spacing: 11) {
+                // Left: source app icon (or thumbnail for image clips)
+                if let thumbnail {
+                    Image(nsImage: thumbnail)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 42, height: 42)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+                        )
+                } else if let appIcon {
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.14))
+                        Image(systemName: item.isLink ? "link" : (item.isRichText ? "textformat" : "doc.text"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.accentColor)
+                    }
+                    .frame(width: 36, height: 36)
+                }
+
+                // Right: bold title + date, 2-line preview, shortcut badge
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
+                        if item.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 9.5))
+                                .foregroundColor(.orange)
+                        }
+
+                        Text(primaryTitle)
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(isDarkCard ? .white : .primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        Spacer(minLength: 6)
+
+                        if isHovered {
+                            Button(action: onPin) {
+                                Image(systemName: item.isPinned ? "pin.slash" : "pin")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(secondaryColor)
+                            }
+                            .buttonStyle(.plain)
+                            .help(item.isPinned ? "Unpin" : "Pin clip")
+                        }
+
+                        Text(dateText)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(secondaryColor)
+                    }
+
+                    HStack(alignment: .bottom, spacing: 8) {
+                        if item.isImage {
+                            Text(item.sourceAppName ?? "Copied Image")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(secondaryColor)
+                                .lineLimit(1)
+                        } else if let richAttributedPreview {
+                            Text(richAttributedPreview)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Text(item.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                                .font(.system(size: 11.5))
+                                .foregroundColor(isDarkCard ? Color.white.opacity(0.84) : .primary.opacity(0.82))
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        if let shortcutNumber {
+                            Text("⌘\(shortcutNumber)")
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(isDarkCard ? Color.white.opacity(0.88) : .primary.opacity(0.75))
+                                .fixedSize()
+                        }
+                    }
+                }
             }
-            if let nsColor = attrs[.foregroundColor] as? NSColor,
-               let rgb = nsColor.usingColorSpace(.sRGB),
-               rgb.alphaComponent > 0.12 {
-                result[attrRange].foregroundColor = Color(nsColor: rgb)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            if isCopied {
+                shape.fill(Color.green.opacity(0.18))
+                ZStack {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 28, height: 28)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.white)
+                }
             }
         }
-        return result
+        .clipShape(shape)
+        .overlay(
+            shape.stroke(borderColor, lineWidth: borderWidth)
+        )
+        .contentShape(shape)
+        .onHover(perform: onHoverChange)
+        .onTapGesture(perform: onTap)
     }
 }
 
-// MARK: - PasteNow-Style Square Card
+// MARK: - 2. Square 2-Column Grid Card View (All Tab Only)
 
-private struct PasteNowCardView: View {
+private struct PasteNowGridCardView: View {
     let item: ClipItem
     let category: ClipCategory?
+    let appIcon: NSImage?
     let thumbnail: NSImage?
     let richAttributedPreview: AttributedString?
     let shortcutNumber: Int?
@@ -622,25 +785,19 @@ private struct PasteNowCardView: View {
     let isActive: Bool
     let isHovered: Bool
     let isCopied: Bool
-    let isPressed: Bool
-    let reduceMotion: Bool
     let onTap: () -> Void
     let onPin: () -> Void
     let onHoverChange: (Bool) -> Void
 
     private var customBgColor: Color? {
         guard let hex = item.cardBackgroundHex else { return nil }
-        return Self.parseHexColor(hex)?.color
+        return CardColorParser.parse(hex)?.color
     }
 
     private var isDarkCard: Bool {
         if item.isImage { return true }
-        guard let hex = item.cardBackgroundHex, let parsed = Self.parseHexColor(hex) else {
-            return false
-        }
-        // Perceived luminance (Rec. 601)
-        let lum = (0.299 * parsed.r) + (0.587 * parsed.g) + (0.114 * parsed.b)
-        return lum < 0.50
+        guard let hex = item.cardBackgroundHex, let p = CardColorParser.parse(hex) else { return false }
+        return ((0.299 * p.r) + (0.587 * p.g) + (0.114 * p.b)) < 0.50
     }
 
     private var chromeTextColor: Color {
@@ -653,7 +810,7 @@ private struct PasteNowCardView: View {
         return isDarkCard ? Color.white.opacity(0.90) : Color.primary.opacity(0.72)
     }
 
-    private var borderStrokeColor: Color {
+    private var borderColor: Color {
         if isCopied { return .green }
         if isActive { return .purple }
         if isHovered { return Color.purple.opacity(0.55) }
@@ -668,7 +825,6 @@ private struct PasteNowCardView: View {
         let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
 
         ZStack {
-            // Card background (image / exact copied color / frosted neutral)
             if let thumbnail {
                 Image(nsImage: thumbnail)
                     .resizable()
@@ -684,40 +840,41 @@ private struct PasteNowCardView: View {
             } else if let customBgColor {
                 customBgColor
             } else {
-                Color(NSColor.controlBackgroundColor).opacity(0.68)
+                Color(NSColor.controlBackgroundColor).opacity(0.70)
             }
 
-            // Card foreground layout
             VStack(alignment: .leading, spacing: 6) {
-                // Top row: Pin indicator / hover button + timestamp
-                HStack {
-                    if item.isPinned || isHovered {
-                        Button(action: onPin) {
-                            Image(systemName: item.isPinned ? "pin.fill" : "pin")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(item.isPinned ? .orange : chromeTextColor)
-                                .padding(4)
-                                .background(
-                                    Circle()
-                                        .fill(item.isImage ? Color.black.opacity(0.35) : Color.clear)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .help(item.isPinned ? "Unpin" : "Pin clip")
+                HStack(spacing: 5) {
+                    if let appIcon {
+                        Image(nsImage: appIcon)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     } else if let category {
                         Circle()
                             .fill(category.color.swiftUIColor)
                             .frame(width: 7, height: 7)
                     }
 
+                    if item.isPinned || isHovered {
+                        Button(action: onPin) {
+                            Image(systemName: item.isPinned ? "pin.fill" : "pin")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(item.isPinned ? .orange : chromeTextColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.isPinned ? "Unpin" : "Pin clip")
+                    }
+
                     Spacer()
 
                     Text(timeText)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundColor(chromeTextColor)
                 }
 
-                // Main text preview
                 if item.isImage {
                     Spacer()
                 } else if let richAttributedPreview {
@@ -729,7 +886,7 @@ private struct PasteNowCardView: View {
                     Text(item.text.trimmingCharacters(in: .whitespacesAndNewlines))
                         .font(item.looksLikeCode
                               ? .system(size: 11.5, design: .monospaced)
-                              : .system(size: 12.2))
+                              : .system(size: 12))
                         .foregroundColor(isDarkCard ? Color.white.opacity(0.92) : .primary.opacity(0.88))
                         .lineSpacing(1.5)
                         .lineLimit(6)
@@ -737,7 +894,6 @@ private struct PasteNowCardView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
 
-                // Bottom row: subtle type badge + ⌘1–⌘9 shortcut
                 HStack(alignment: .center) {
                     if item.isImage, let dims = item.formattedImageDimensions {
                         Text(dims)
@@ -769,43 +925,31 @@ private struct PasteNowCardView: View {
             }
             .padding(11)
 
-            // Instant copied confirmation overlay
             if isCopied {
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(Color.green.opacity(0.18))
+                shape.fill(Color.green.opacity(0.18))
                 ZStack {
                     Circle()
                         .fill(Color.green)
-                        .frame(width: 34, height: 34)
-                        .shadow(color: Color.green.opacity(0.45), radius: 8)
+                        .frame(width: 32, height: 32)
                     Image(systemName: "checkmark")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundColor(.white)
                 }
-                .transition(.scale(scale: 0.65).combined(with: .opacity))
             }
         }
         .frame(height: 156)
         .clipShape(shape)
         .overlay(
-            shape.stroke(borderStrokeColor, lineWidth: borderWidth)
+            shape.stroke(borderColor, lineWidth: borderWidth)
         )
-        .shadow(
-            color: isActive ? Color.purple.opacity(0.28) : Color.black.opacity(0.10),
-            radius: isActive ? 10 : 4,
-            y: isActive ? 3 : 1
-        )
-        .scaleEffect(isPressed && !reduceMotion ? 0.955 : (isHovered && !reduceMotion ? 1.018 : 1.0))
         .contentShape(shape)
-        .animation(DesignMetrics.snappySpring(reduceMotion: reduceMotion), value: isHovered)
-        .animation(DesignMetrics.snappySpring(reduceMotion: reduceMotion), value: isPressed)
-        .animation(DesignMetrics.snappySpring(reduceMotion: reduceMotion), value: isCopied)
-        .animation(DesignMetrics.gentleEase(reduceMotion: reduceMotion), value: isActive)
         .onHover(perform: onHoverChange)
         .onTapGesture(perform: onTap)
     }
+}
 
-    private static func parseHexColor(_ hex: String) -> (color: Color, r: Double, g: Double, b: Double)? {
+private enum CardColorParser {
+    static func parse(_ hex: String) -> (color: Color, r: Double, g: Double, b: Double)? {
         let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
         guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else { return nil }
         let r = Double((value >> 16) & 0xFF) / 255.0

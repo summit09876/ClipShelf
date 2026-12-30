@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import CryptoKit
 import Foundation
+import SwiftUI
 import UniformTypeIdentifiers
 
 enum ExportFormat {
@@ -49,6 +50,9 @@ final class ClipboardStore: ObservableObject {
 
     private let imageCache = NSCache<NSString, NSImage>()
     private let richTextCache = NSCache<NSString, NSAttributedString>()
+    private let appIconCache = NSCache<NSString, NSImage>()
+    private var missingAppIconBundleIDs = Set<String>()
+    private var cardPreviewCache: [UUID: AttributedString] = [:]
 
     private let settingsKey = "com.clipshelf.settings.v1"
     private let maxTextLength = 1_000_000
@@ -79,6 +83,7 @@ final class ClipboardStore: ObservableObject {
 
         self.imageCache.countLimit = 80
         self.richTextCache.countLimit = 100
+        self.appIconCache.countLimit = 80
 
         self.settings = Self.loadSettings(forKey: settingsKey)
         self.lastObservedChangeCount = pasteboard.changeCount
@@ -567,6 +572,77 @@ final class ClipboardStore: ObservableObject {
         return loaded
     }
 
+    func appIcon(for bundleID: String?) -> NSImage? {
+        guard let bundleID, !bundleID.isEmpty else { return nil }
+        let key = bundleID as NSString
+        if let cached = appIconCache.object(forKey: key) {
+            return cached
+        }
+        if missingAppIconBundleIDs.contains(bundleID) {
+            return nil
+        }
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            missingAppIconBundleIDs.insert(bundleID)
+            return nil
+        }
+        let rawIcon = NSWorkspace.shared.icon(forFile: appURL.path)
+        let targetSize = NSSize(width: 40, height: 40)
+        let resized = NSImage(size: targetSize)
+        resized.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        rawIcon.draw(in: NSRect(origin: .zero, size: targetSize), from: .zero, operation: .sourceOver, fraction: 1.0)
+        resized.unlockFocus()
+        appIconCache.setObject(resized, forKey: key)
+        return resized
+    }
+
+    func cardAttributedPreview(for item: ClipItem) -> AttributedString? {
+        guard item.isRichText else { return nil }
+        if let cached = cardPreviewCache[item.id] {
+            return cached
+        }
+        guard let nsAttr = attributedString(for: item), nsAttr.length > 0 else {
+            return nil
+        }
+
+        let maxLen = 220
+        let slice = nsAttr.attributedSubstring(from: NSRange(location: 0, length: min(nsAttr.length, maxLen)))
+        var result = AttributedString(slice.string)
+
+        slice.enumerateAttributes(in: NSRange(location: 0, length: slice.length), options: []) { attrs, nsRange, _ in
+            guard let stringRange = Range(nsRange, in: slice.string),
+                  let lower = AttributedString.Index(stringRange.lowerBound, within: result),
+                  let upper = AttributedString.Index(stringRange.upperBound, within: result) else {
+                return
+            }
+            let attrRange = lower..<upper
+            if let nsFont = attrs[.font] as? NSFont {
+                let traits = nsFont.fontDescriptor.symbolicTraits
+                let isMono = traits.contains(.monoSpace)
+                let isBold = traits.contains(.bold)
+                let isItalic = traits.contains(.italic)
+                var font = Font.system(
+                    size: isMono ? 11.5 : 12.2,
+                    weight: isBold ? .semibold : .regular,
+                    design: isMono ? .monospaced : .default
+                )
+                if isItalic { font = font.italic() }
+                result[attrRange].font = font
+            }
+            if let nsColor = attrs[.foregroundColor] as? NSColor,
+               let rgb = nsColor.usingColorSpace(.sRGB),
+               rgb.alphaComponent > 0.12 {
+                result[attrRange].foregroundColor = Color(nsColor: rgb)
+            }
+        }
+
+        if cardPreviewCache.count > 160 {
+            cardPreviewCache.removeAll(keepingCapacity: true)
+        }
+        cardPreviewCache[item.id] = result
+        return result
+    }
+
     func openImageInPreview(_ item: ClipItem) {
         guard let filename = item.imageFilename else { return }
         let url = mediaDirectoryURL.appendingPathComponent(filename)
@@ -734,6 +810,7 @@ final class ClipboardStore: ObservableObject {
             items[index].byteSize = newText.utf8.count
             items[index].contentHash = sha256Hex(of: Data(newText.utf8))
             richTextCache.removeObject(forKey: item.id.uuidString as NSString)
+            cardPreviewCache.removeValue(forKey: item.id)
         }
 
         scheduleSave()
@@ -761,6 +838,7 @@ final class ClipboardStore: ObservableObject {
         cleanupMedia(for: removed)
         imageCache.removeAllObjects()
         richTextCache.removeAllObjects()
+        cardPreviewCache.removeAll()
         scheduleSave()
         showToast("History cleared")
     }
@@ -934,6 +1012,7 @@ final class ClipboardStore: ObservableObject {
         for item in removedItems {
             if let f = item.imageFilename { imageCache.removeObject(forKey: f as NSString) }
             richTextCache.removeObject(forKey: item.id.uuidString as NSString)
+            cardPreviewCache.removeValue(forKey: item.id)
         }
         let dir = mediaDirectoryURL
         storageQueue.async {
