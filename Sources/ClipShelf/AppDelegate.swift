@@ -63,11 +63,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let contentView = ClipboardPanelView(
             store: store,
             viewModel: viewModel,
-            onPasteItem: { [weak self] item in
-                self?.selectAndPaste(item)
+            onPasteItem: { [weak self] item, asPlainText in
+                self?.selectAndPaste(item, asPlainText: asPlainText)
             },
-            onCopyItem: { [weak self] item in
-                self?.selectAndCopyOnly(item)
+            onCopyItem: { [weak self] item, asPlainText in
+                self?.selectAndCopyOnly(item, asPlainText: asPlainText)
             },
             onOpenSettings: { [weak self] in
                 self?.hidePanel(animated: false)
@@ -249,7 +249,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             previousApp = frontApp
         }
 
-        let visibleItems = store.filteredItems(search: viewModel.searchText, filter: viewModel.selectedFilter)
+        let visibleItems = store.filteredItems(
+            search: viewModel.searchText,
+            filter: viewModel.selectedFilter,
+            categoryID: viewModel.selectedCategoryID
+        )
         viewModel.resetForOpen(items: visibleItems)
 
         let targetOrigin = preferredPanelOrigin(for: panel)
@@ -263,7 +267,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // Subtle lift-in entrance; settles at exact alphaValue 1.0 so Liquid Glass refraction stays crisp
         let startOrigin = NSPoint(x: targetOrigin.x, y: targetOrigin.y + 10)
         panel.setFrameOrigin(startOrigin)
         panel.alphaValue = 0.0
@@ -320,7 +323,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let panelSize = panel.frame.size
         let x = visibleFrame.midX - (panelSize.width / 2)
-        // Spotlight-style placement slightly above vertical center
         let y = visibleFrame.maxY - panelSize.height - (visibleFrame.height * 0.13)
         let clampedY = max(visibleFrame.minY + 24, y)
         return NSPoint(x: round(x), y: round(clampedY))
@@ -328,9 +330,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Selection Actions
 
-    private func selectAndPaste(_ item: ClipItem) {
+    private func selectAndPaste(_ item: ClipItem, asPlainText: Bool) {
         let shouldAutoPaste = store.settings.autoPasteOnSelect && PasteHelper.isAccessibilityGranted(prompt: false)
-        store.copyToPasteboard(item, playFeedback: !shouldAutoPaste)
+        store.copyToPasteboard(item, asPlainText: asPlainText, playFeedback: !shouldAutoPaste)
         let targetApp = previousApp
 
         hidePanel(animated: false)
@@ -352,8 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func selectAndCopyOnly(_ item: ClipItem) {
-        store.copyToPasteboard(item, playFeedback: true)
+    private func selectAndCopyOnly(_ item: ClipItem, asPlainText: Bool) {
+        store.copyToPasteboard(item, asPlainText: asPlainText, playFeedback: true)
         hidePanel(animated: false)
     }
 
@@ -371,7 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "ClipShelf Settings"
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
-        window.setContentSize(NSSize(width: 500, height: 390))
+        window.setContentSize(NSSize(width: 528, height: 430))
         window.center()
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -388,12 +390,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return event
         }
 
-        if viewModel.editingItem != nil {
+        if viewModel.isPresentingModalSheet {
             return event
         }
 
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let visibleItems = store.filteredItems(search: viewModel.searchText, filter: viewModel.selectedFilter)
+        let visibleItems = store.filteredItems(
+            search: viewModel.searchText,
+            filter: viewModel.selectedFilter,
+            categoryID: viewModel.selectedCategoryID
+        )
         let currentItem: ClipItem? = {
             if let id = viewModel.selectedItemID, let found = visibleItems.first(where: { $0.id == id }) {
                 return found
@@ -427,9 +433,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if event.keyCode == 36 || event.keyCode == 76 {
             if let item = currentItem {
                 if flags == .shift {
-                    selectAndCopyOnly(item)
+                    selectAndCopyOnly(item, asPlainText: false)
+                } else if flags == .option {
+                    selectAndPaste(item, asPlainText: true)
                 } else if flags.isEmpty {
-                    selectAndPaste(item)
+                    selectAndPaste(item, asPlainText: false)
                 } else {
                     return event
                 }
@@ -444,7 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let digit = Int(key), (1...9).contains(digit) {
                 let idx = digit - 1
                 if idx < visibleItems.count {
-                    selectAndPaste(visibleItems[idx])
+                    selectAndPaste(visibleItems[idx], asPlainText: false)
                 }
                 return nil
             }
@@ -486,7 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         guard let resigningWindow = notification.object as? NSWindow else { return }
-        if resigningWindow === panel, viewModel.editingItem == nil {
+        if resigningWindow === panel, !viewModel.isPresentingModalSheet {
             hidePanel()
         }
     }

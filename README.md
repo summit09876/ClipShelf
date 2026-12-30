@@ -1,32 +1,33 @@
 # ClipShelf
 
-A lightweight, native macOS menu bar clipboard manager written in **Swift** and **SwiftUI**, designed for **macOS 26 Tahoe** and **macOS 27 Golden Gate** with full **Liquid Glass** materials, morphing animations, and graceful fallbacks back to macOS 13.
+A lightweight, native macOS menu bar clipboard manager written in **Swift** and **SwiftUI**, designed for **macOS 26 Tahoe** and **macOS 27 Golden Gate** with full **Liquid Glass** materials, morphing animations, rich text & image preservation, pinning, and categories.
 
 ## Highlights
 
+- **Images + Rich Text Fidelity (Exact Font, Color & Styling)**
+  - **Images:** Automatically captures copied screenshots, browser images, Preview/Figma copies, and copied image files as lossless PNGs under `~/Library/Application Support/ClipShelf/Media/`. Shows thumbnails in the list and full aspect-fit previews with pixel dimensions, file size, **Open in Preview**, and **Save Image As…**. Restores both `.png` and `.tiff` when pasting so images work across apps.
+  - **Styled / Rich Text:** Captures `.rtf`, `.rtfd`, and `.html` alongside plain text. Renders the **exact copied font family, size, text color, highlight background, bold/italic, underline, and links** inside an AppKit `NSTextView` preview pane, and restores full formatting on paste — or press **`⌥↩`** to paste plain text anytime.
+  - **Smart Deduplication:** SHA-256 content hashing keeps styled variations distinct from plain text and deduplicates identical images cleanly.
+- **Pinning & Categories (7 Defaults + Custom)**
+  - Pin important clips (`⌘P`, hover button, or right-click) so they stay at the top and never expire when history trims.
+  - Ships with **7 default categories:** *Work*, *Personal*, *Code*, *Links*, *Images*, *Addresses*, and *Templates*.
+  - Automatically categorizes newly copied **Images**, **Links**, and **Code** snippets (toggleable in Settings).
+  - Create, edit, recolor, and pick SF Symbol icons for unlimited custom categories right from the panel's **`+ New`** chip or **Settings → Categories**.
+  - Filter instantly by **type** (`All`, `Pinned`, `Formatted`, `Images`, `Links`, `Multi-line`) AND by **category**.
 - **Native Liquid Glass Design Language (macOS 26+ & 27+)**
-  - Floating HUD panel backed directly by AppKit's **`NSGlassEffectView`** (`cornerRadius = 24`, single glass layer with no muddy double-blur).
-  - Adjacent controls grouped inside **`GlassEffectContainer`** so their surfaces sample, blend, and react cohesively.
-  - Morphing active filter pill powered by **`glassEffectID(_:in:)`** + **`glassEffectTransition(.matchedGeometry)`**.
-  - Native **`.buttonStyle(.glass)`** & **`.buttonStyle(.glassProminent)`** action buttons and floating Liquid Glass confirmation toast.
-  - Soft content blurring under scroll edges via **`.scrollEdgeEffectStyle(.soft, for: .vertical)`**.
-- **Modern macOS Motion & Accessibility**
-  - Smooth lift-in/out panel transitions that settle at full opacity so refraction stays sharp.
-  - Live **`.contentTransition(.numericText())`** counters for saved clips, pinned count, and character/word/line badges.
-  - **`.contentTransition(.symbolEffect(.replace))`**, **`.symbolEffect(.bounce)`**, and subtle **`.symbolEffect(.pulse.byLayer)`** indicators for listening/paused state, pin toggling, and copy confirmation.
-  - Full **Reduce Motion** (`@Environment(\.accessibilityReduceMotion)` & `accessibilityDisplayShouldReduceMotion`) and system **Reduce Transparency** support.
+  - Floating HUD panel backed directly by AppKit's **`NSGlassEffectView`** (`cornerRadius = 24`, single glass layer with no double-blur).
+  - Adjacent controls grouped in **`GlassEffectContainer`**, morphing filter pill via **`glassEffectID(_:in:)`** + **`glassEffectTransition(.matchedGeometry)`**, **`.buttonStyle(.glass)` / `.buttonStyle(.glassProminent)`**, **`.scrollEdgeEffectStyle(.soft, for: .vertical)`**, and Liquid Glass confirmation toasts.
+  - Modern motion with `.contentTransition(.numericText())`, `.contentTransition(.symbolEffect(.replace))`, `.symbolEffect(.bounce)`, `.symbolEffect(.pulse.byLayer)`, and full **Reduce Motion** / **Reduce Transparency** support.
   - Graceful fallback to `NSVisualEffectView`, `matchedGeometryEffect`, and `.ultraThinMaterial` on macOS 13–15.
-- **Fast, Private Clipboard Management**
-  - Silently captures copied text every 0.35s, tracks the source app, and promotes duplicates instead of repeating them.
-  - Instant search across text, labels, and source apps, with **All**, **Pinned**, **Links**, and **Multi-line** filters.
-  - Pinned items never expire when trimming history; edit text or add custom labels (`⌘E`).
-  - 100% local storage (`~/Library/Application Support/ClipShelf/history.json`), automatic skipping of password-manager/concealed pasteboard items, **Pause Capture**, and **JSON / TXT export**.
-  - Native **Launch at Login** (`SMAppService`).
+- **Privacy & Backup**
+  - 100% local storage at `~/Library/Application Support/ClipShelf/` (`history.json`, `categories.json`, and `Media/`).
+  - Automatically ignores password-manager/concealed pasteboard items, includes one-click **Pause Capture**, and cleans up deleted media files automatically.
+  - Export history to JSON or plain text anytime, and enable **Launch at Login** (`SMAppService`).
 
 ## Compatibility & Requirements
 
 - **Best experience:** **macOS 26 Tahoe** or **macOS 27 Golden Gate** (Apple Silicon) built with Xcode 26+/27+ / Swift 6.2+
-- **Minimum supported:** macOS 13.0+ (uses standard Material fallbacks on macOS 13–15)
+- **Minimum supported:** macOS 13.0+ (standard Material fallback on macOS 13–15)
 - **Build tooling:** Xcode Command Line Tools (`xcode-select --install`) — full Xcode is **not** required
 
 ## Build & Install
@@ -37,11 +38,9 @@ chmod +x build_app.sh
 ./build_app.sh --install
 ```
 
-This builds a Release binary with Swift Package Manager, generates the layered Liquid Glass app icon (`AppIcon.icns`), packages `dist/ClipShelf.app`, ad-hoc signs it, installs it to `/Applications/ClipShelf.app`, and launches it.
-
 Look for the clipboard icon in the top-right macOS menu bar (or press **`⇧⌘V`**).
 
-> **Tip — Auto-Paste Permission (Optional):** ClipShelf works out of the box with zero permissions (selecting a clip copies it to your clipboard). To also auto-paste with `⌘V` into the previous app on Enter or double-click, open **Settings → General → Grant Access** and enable ClipShelf under *System Settings → Privacy & Security → Accessibility*.
+> **Tip — Auto-Paste Permission (Optional):** ClipShelf works out of the box with zero permissions (selecting a clip copies it to your clipboard). To auto-paste with `⌘V` into the previous app on Enter or double-click, open **Settings → General → Grant Access** and enable ClipShelf under *System Settings → Privacy & Security → Accessibility*.
 
 ## Keyboard Shortcuts
 
@@ -49,11 +48,12 @@ Look for the clipboard icon in the top-right macOS menu bar (or press **`⇧⌘V
 | :--- | :--- |
 | `⇧⌘V` (default) | Open / hide ClipShelf globally (change in Settings) |
 | `↑` / `↓` | Move selection |
-| `↩` (Enter) | Paste selected clip (or copy if Accessibility isn't granted) |
+| `↩` (Enter) | Paste with original font, color, or image |
+| `⌥↩` | Paste as plain text (strip formatting) |
 | `⇧↩` | Copy selected clip without pasting |
 | `⌘1` – `⌘9` | Quick-grab one of the top 9 visible clips |
 | `⌘P` | Pin or unpin selected clip |
-| `⌘E` | Edit text or add a custom label |
+| `⌘E` | Edit label, category, or text |
 | `⌘F` | Focus the search bar |
 | `⌘⌫` | Delete selected clip |
 | `⌘,` | Open Settings |
@@ -61,12 +61,6 @@ Look for the clipboard icon in the top-right macOS menu bar (or press **`⇧⌘V
 
 ## Alternative: Build via GitHub Actions
 
-A workflow is included at [build-macos.yml](.github/workflows/build-macos.yml) configured for the **`macos-26`** Apple Silicon runner. Pushing this folder to GitHub builds `ClipShelf.app` with native Liquid Glass enabled and uploads `ClipShelf-macOS.zip` as a downloadable artifact.
+A workflow is included at [build-macos.yml](.github/workflows/build-macos.yml) supporting both **`macos-26`** (default, native Liquid Glass) and **`macos-15`** (manual dispatch fallback). Pushing to `main` builds `ClipShelf.app` and uploads `ClipShelf-macOS.zip` as a downloadable artifact.
 
 *(Note: After unzipping a downloaded ad-hoc signed app on macOS, right-click `ClipShelf.app` → **Open** the first time, or run `xattr -dr com.apple.quarantine /Applications/ClipShelf.app`.)*
-
-## Data & Privacy
-
-- **Storage path:** `~/Library/Application Support/ClipShelf/history.json`
-- **No network calls, no telemetry, no accounts.**
-- Inspect the storage folder, export to JSON/TXT, or clear history anytime in **Settings → Privacy & Storage**.

@@ -7,12 +7,19 @@ struct SettingsView: View {
     @State private var showClearAllAlert: Bool = false
     @State private var showClearUnpinnedAlert: Bool = false
     @State private var launchAtLoginError: String?
+    @State private var isCreatingCategory: Bool = false
+    @State private var editingCategory: ClipCategory?
 
     var body: some View {
         TabView {
             generalTab
                 .tabItem {
                     Label("General", systemImage: "gearshape")
+                }
+
+            categoriesTab
+                .tabItem {
+                    Label("Categories", systemImage: "folder")
                 }
 
             shortcutTab
@@ -25,12 +32,36 @@ struct SettingsView: View {
                     Label("Privacy & Storage", systemImage: "internaldrive")
                 }
         }
-        .frame(width: 486, height: 376)
+        .frame(width: 512, height: 416)
         .padding(.top, 6)
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
         .onAppear {
             accessibilityGranted = PasteHelper.isAccessibilityGranted(prompt: false)
+        }
+        .sheet(isPresented: $isCreatingCategory) {
+            CategoryEditorSheet(
+                existingCategory: nil,
+                onSave: { name, symbol, color in
+                    store.addCategory(name: name, symbolName: symbol, color: color)
+                    isCreatingCategory = false
+                },
+                onCancel: {
+                    isCreatingCategory = false
+                }
+            )
+        }
+        .sheet(item: $editingCategory) { category in
+            CategoryEditorSheet(
+                existingCategory: category,
+                onSave: { name, symbol, color in
+                    store.updateCategory(category, name: name, symbolName: symbol, color: color)
+                    editingCategory = nil
+                },
+                onCancel: {
+                    editingCategory = nil
+                }
+            )
         }
     }
 
@@ -82,6 +113,8 @@ struct SettingsView: View {
                         .foregroundColor(.orange)
                 }
 
+                Toggle("Preserve exact fonts, colors & formatting (RTF / HTML)", isOn: $store.settings.preserveRichFormatting)
+                Toggle("Auto-categorize Images, Links, and Code", isOn: $store.settings.autoCategorize)
                 Toggle("Show source app name", isOn: $store.settings.showSourceApp)
                 Toggle("Play subtle sound when copying", isOn: $store.settings.soundFeedback)
             }
@@ -117,6 +150,97 @@ struct SettingsView: View {
         .clipSoftScrollEdge()
     }
 
+    // MARK: - Categories
+
+    private var categoriesTab: some View {
+        Form {
+            Section {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(store.categories.count) Categories")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .clipNumericTransition()
+                        Text("Deleting a category keeps all of your saved clips safely.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button("Restore Defaults") {
+                        store.resetDefaultCategories()
+                    }
+                    .clipGlassButton()
+                    .controlSize(.small)
+
+                    Button {
+                        isCreatingCategory = true
+                    } label: {
+                        Label("New", systemImage: "plus")
+                    }
+                    .clipGlassButton(prominent: true, tint: .accentColor)
+                    .controlSize(.small)
+                }
+            }
+
+            Section("All Categories") {
+                ForEach(store.categories) { category in
+                    HStack(spacing: 10) {
+                        ZStack {
+                            Circle()
+                                .fill(category.color.swiftUIColor.opacity(0.16))
+                            Image(systemName: category.symbolName)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(category.color.swiftUIColor)
+                        }
+                        .frame(width: 26, height: 26)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(category.name)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                if category.isBuiltIn {
+                                    Text("Default")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundColor(.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.primary.opacity(0.06))
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            let count = store.itemCount(in: category.id)
+                            Text("\(count) clip\(count == 1 ? "" : "s")")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .clipNumericTransition()
+                        }
+
+                        Spacer()
+
+                        Button {
+                            editingCategory = category
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 11.5))
+                        }
+                        .clipGlassButton()
+                        .controlSize(.small)
+
+                        Button(role: .destructive) {
+                            store.deleteCategory(category)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11.5))
+                        }
+                        .clipGlassButton()
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .clipSoftScrollEdge()
+    }
+
     // MARK: - Shortcuts
 
     private var shortcutTab: some View {
@@ -136,11 +260,12 @@ struct SettingsView: View {
 
             Section("Inside ClipShelf") {
                 shortcutRow("↑ / ↓", "Move selection")
-                shortcutRow("↩", "Paste selected clip (or copy if no permission)")
-                shortcutRow("⇧↩", "Copy selected clip without pasting")
+                shortcutRow("↩", "Paste with original font, color, or image")
+                shortcutRow("⌥↩", "Paste as plain text (strip formatting)")
+                shortcutRow("⇧↩", "Copy without pasting")
                 shortcutRow("⌘1 – ⌘9", "Quick-grab one of the top 9 clips")
                 shortcutRow("⌘P", "Pin or unpin selected clip")
-                shortcutRow("⌘E", "Edit clip text or add a custom label")
+                shortcutRow("⌘E", "Edit label, category, or text")
                 shortcutRow("⌘F", "Focus search field")
                 shortcutRow("⌘⌫", "Delete selected clip")
                 shortcutRow("Esc", "Clear search or close panel")
@@ -176,6 +301,12 @@ struct SettingsView: View {
                     }
                 }
 
+                Picker("Max Copied Image Size", selection: $store.settings.maxImageMegabytes) {
+                    ForEach(AppSettings.imageLimitOptions, id: \.self) { mb in
+                        Text("\(mb) MB").tag(mb)
+                    }
+                }
+
                 Toggle("Ignore passwords & concealed clipboard items", isOn: $store.settings.ignoreConcealedContent)
 
                 Text("Pinned clips are never removed when trimming history.")
@@ -187,9 +318,9 @@ struct SettingsView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
-                            Text("\(store.items.count) total clips")
+                            Text("\(store.items.count) clips")
                                 .clipNumericTransition()
-                            Text("(\(store.pinnedCount) pinned)")
+                            Text("· \(store.imageCount) images · \(store.richTextCount) styled · \(store.pinnedCount) pinned")
                                 .foregroundColor(.secondary)
                                 .clipNumericTransition()
                         }
@@ -255,7 +386,7 @@ struct SettingsView: View {
                 store.clearAll()
             }
         } message: {
-            Text("This permanently deletes all saved clips, including pinned ones.")
+            Text("This permanently deletes all saved clips, images, and styled formatting, including pinned items.")
         }
     }
 }
