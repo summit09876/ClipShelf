@@ -370,8 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let targetApp = previousApp
         let stayOpen = quickMenuViewModel.isPinnedOpen
 
-        withAnimation(.spring(response: 0.20, dampingFraction: 0.72)) {
-            quickMenuViewModel.pressedItemID = item.id
+        withAnimation(.easeOut(duration: 0.14)) {
             quickMenuViewModel.copiedItemID = item.id
         }
 
@@ -389,7 +388,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
             guard let self else { return }
-            self.quickMenuViewModel.pressedItemID = nil
 
             if stayOpen {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
