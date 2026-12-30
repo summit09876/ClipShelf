@@ -21,10 +21,15 @@ if ! command -v swift >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> Building $APP_NAME (Release)..."
-swift build -c release --package-path "$ROOT_DIR"
+BUILD_ARGS=(-c release --package-path "$ROOT_DIR")
+if swift build --help 2>/dev/null | grep -q -- '--build-system'; then
+  BUILD_ARGS+=(--build-system native)
+fi
 
-BIN_PATH="$(swift build -c release --package-path "$ROOT_DIR" --show-bin-path)/$APP_NAME"
+echo "==> Building $APP_NAME (Release)..."
+swift build "${BUILD_ARGS[@]}"
+
+BIN_PATH="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)/$APP_NAME"
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "Error: Built executable not found at $BIN_PATH"
   exit 1
