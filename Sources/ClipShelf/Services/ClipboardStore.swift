@@ -257,13 +257,19 @@ final class ClipboardStore: ObservableObject {
         return ImagePayload(pngData: pngData, width: width, height: height, suggestedLabel: suggestedLabel)
     }
 
-    private func summarizeFont(rtfData: Data?, htmlData: Data?) -> String? {
+    private struct RichMetadata {
+        let fontSummary: String?
+        let backgroundHex: String?
+    }
+
+    private func extractRichMetadata(rtfData: Data?, htmlData: Data?) -> RichMetadata {
+        var docAttrs: NSDictionary?
         let attr: NSAttributedString?
         if let rtfData,
            let parsed = try? NSAttributedString(
                data: rtfData,
                options: [.documentType: NSAttributedString.DocumentType.rtf],
-               documentAttributes: nil
+               documentAttributes: &docAttrs
            ) {
             attr = parsed
         } else if let htmlData,
@@ -273,38 +279,58 @@ final class ClipboardStore: ObservableObject {
                           .documentType: NSAttributedString.DocumentType.html,
                           .characterEncoding: String.Encoding.utf8.rawValue
                       ],
-                      documentAttributes: nil
+                      documentAttributes: &docAttrs
                   ) {
             attr = parsed
         } else {
             attr = nil
         }
 
-        guard let attr, attr.length > 0 else { return nil }
+        var fontSummary: String?
+        var bgColor: NSColor? = docAttrs?[NSAttributedString.DocumentAttributeKey.backgroundColor] as? NSColor
 
-        // Find the first non-whitespace attribute run for font info
-        var selectedFont: NSFont?
-        let nsString = attr.string as NSString
-        var idx = 0
-        while idx < attr.length {
-            var range = NSRange(location: 0, length: 0)
-            let attrs = attr.attributes(at: idx, effectiveRange: &range)
-            let slice = nsString.substring(with: range)
-            if !slice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               let font = attrs[.font] as? NSFont {
-                selectedFont = font
-                break
+        if let attr, attr.length > 0 {
+            var selectedFont: NSFont?
+            let nsString = attr.string as NSString
+            var idx = 0
+            while idx < attr.length {
+                var range = NSRange(location: 0, length: 0)
+                let attrs = attr.attributes(at: idx, effectiveRange: &range)
+                let slice = nsString.substring(with: range)
+                if !slice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if selectedFont == nil, let font = attrs[.font] as? NSFont {
+                        selectedFont = font
+                    }
+                    if bgColor == nil, let runBg = attrs[.backgroundColor] as? NSColor {
+                        bgColor = runBg
+                    }
+                    if selectedFont != nil && bgColor != nil {
+                        break
+                    }
+                }
+                idx = NSMaxRange(range)
             }
-            idx = NSMaxRange(range)
+
+            if let font = selectedFont {
+                let name = font.displayName ?? font.familyName ?? font.fontName
+                let size = Int(round(font.pointSize))
+                fontSummary = size > 0 ? "\(name) · \(size)pt" : name
+            }
         }
 
-        guard let font = selectedFont else { return nil }
-        let name = font.displayName ?? font.familyName ?? font.fontName
-        let size = Int(round(font.pointSize))
-        if size > 0 {
-            return "\(name) · \(size)pt"
+        // Convert non-transparent background color to hex for faithful visual cards
+        var backgroundHex: String?
+        if let bgColor, let rgb = bgColor.usingColorSpace(.sRGB), rgb.alphaComponent > 0.15 {
+            let r = Int(round(max(0, min(1, rgb.redComponent)) * 255))
+            let g = Int(round(max(0, min(1, rgb.greenComponent)) * 255))
+            let b = Int(round(max(0, min(1, rgb.blueComponent)) * 255))
+            // Ignore pure white since neutral light cards already adapt nicely
+            if !(r >= 250 && g >= 250 && b >= 250) {
+                backgroundHex = String(format: "#%02X%02X%02X", r, g, b)
+            }
         }
-        return name
+
+        return RichMetadata(fontSummary: fontSummary, backgroundHex: backgroundHex)
     }
 
     private func sha256Hex(of data: Data) -> String {
@@ -350,6 +376,7 @@ final class ClipboardStore: ObservableObject {
             var htmlFilename: String?
             var byteSize = text.utf8.count
             var fontSummary: String?
+            var cardBackgroundHex: String?
 
             if isRich {
                 ensureMediaDirectoryExists()
@@ -365,7 +392,9 @@ final class ClipboardStore: ObservableObject {
                     htmlFilename = file
                     byteSize += htmlData.count
                 }
-                fontSummary = summarizeFont(rtfData: rtfData, htmlData: htmlData)
+                let metadata = extractRichMetadata(rtfData: rtfData, htmlData: htmlData)
+                fontSummary = metadata.fontSummary
+                cardBackgroundHex = metadata.backgroundHex
             }
 
             let tempItem = ClipItem(
@@ -379,6 +408,7 @@ final class ClipboardStore: ObservableObject {
                 rtfFilename: rtfFilename,
                 htmlFilename: htmlFilename,
                 fontSummary: fontSummary,
+                cardBackgroundHex: cardBackgroundHex,
                 byteSize: byteSize,
                 contentHash: hash
             )
@@ -700,6 +730,7 @@ final class ClipboardStore: ObservableObject {
             items[index].rtfFilename = nil
             items[index].htmlFilename = nil
             items[index].fontSummary = nil
+            items[index].cardBackgroundHex = nil
             items[index].byteSize = newText.utf8.count
             items[index].contentHash = sha256Hex(of: Data(newText.utf8))
             richTextCache.removeObject(forKey: item.id.uuidString as NSString)

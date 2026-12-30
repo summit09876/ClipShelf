@@ -130,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
 
-        let initialRect = NSRect(x: 0, y: 0, width: DesignMetrics.quickMenuWidth, height: 320)
+        let initialRect = NSRect(x: 0, y: 0, width: DesignMetrics.quickMenuWidth, height: 616)
         let hostingView = NSHostingView(rootView: contentView)
         hostingView.sizingOptions = []
         hostingView.frame = initialRect
@@ -266,21 +266,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func currentQuickMenuItems() -> [ClipItem] {
-        let pinned = Array(store.items.filter { $0.isPinned }.prefix(6))
-        let recent = Array(store.items.filter { !$0.isPinned }.prefix(max(1, store.settings.quickMenuItemLimit)))
-        return pinned + recent
+        quickMenuViewModel.filteredItems(from: store)
     }
 
     private func computeQuickMenuHeight() -> CGFloat {
-        let pinnedCount = min(6, store.items.filter { $0.isPinned }.count)
-        let recentCount = min(max(1, store.settings.quickMenuItemLimit), store.items.filter { !$0.isPinned }.count)
-        if pinnedCount == 0 && recentCount == 0 {
-            return 224
-        }
-        let headerAndFooter: CGFloat = 88
-        let sectionHeaders: CGFloat = (pinnedCount > 0 ? 22 : 0) + (recentCount > 0 ? 26 : 0)
-        let rowsHeight = CGFloat(pinnedCount + recentCount) * 51
-        return min(504, max(210, headerAndFooter + sectionHeaders + rowsHeight))
+        return 616
     }
 
     private func showQuickMenu() {
@@ -382,6 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleQuickMenuSelection(_ item: ClipItem, asPlainText: Bool) {
         let shouldAutoPaste = store.settings.autoPasteOnSelect && PasteHelper.isAccessibilityGranted(prompt: false)
         let targetApp = previousApp
+        let stayOpen = quickMenuViewModel.isPinnedOpen
 
         withAnimation(.spring(response: 0.20, dampingFraction: 0.72)) {
             quickMenuViewModel.pressedItemID = item.id
@@ -396,13 +387,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 item: item,
                 thumbnail: thumb,
                 overrideStyle: .copiedFromMenu,
-                titleOverride: shouldAutoPaste ? "Pasted" : (asPlainText ? "Copied Plain" : "Copied")
+                titleOverride: shouldAutoPaste && !stayOpen ? "Pasted" : (asPlainText ? "Copied Plain" : "Copied")
             )
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
             guard let self else { return }
             self.quickMenuViewModel.pressedItemID = nil
+
+            if stayOpen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+                    if self?.quickMenuViewModel.copiedItemID == item.id {
+                        self?.quickMenuViewModel.copiedItemID = nil
+                    }
+                }
+                return
+            }
+
             self.hideQuickMenu(animated: true)
 
             if shouldAutoPaste {
@@ -602,26 +603,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleLocalKeyDown(_ event: NSEvent) -> NSEvent? {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
-        // 1. Handle animated Quick Copy dropdown keys
+        // 1. Handle animated 2-column PasteNow Quick Copy grid keys
         if let menuPanel = quickMenuPanel, menuPanel.isVisible, !isAnimatingQuickMenuClose, event.window == menuPanel {
+            if quickMenuViewModel.isPresentingModalSheet {
+                return event
+            }
+
             let items = currentQuickMenuItems()
             let activeItem = items.first(where: { $0.id == quickMenuViewModel.activeItemID }) ?? items.first
 
             if event.keyCode == 53 { // Esc
-                hideQuickMenu()
-                return nil
-            }
-            if event.keyCode == 125 && flags.isEmpty { // Down
-                withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
-                    quickMenuViewModel.moveSelection(delta: 1, in: items)
+                if !quickMenuViewModel.searchText.isEmpty {
+                    quickMenuViewModel.searchText = ""
+                } else {
+                    hideQuickMenu()
                 }
                 return nil
             }
-            if event.keyCode == 126 && flags.isEmpty { // Up
-                withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
-                    quickMenuViewModel.moveSelection(delta: -1, in: items)
+            if flags.isEmpty {
+                switch event.keyCode {
+                case 123: // Left
+                    guard quickMenuViewModel.searchText.isEmpty else { return event }
+                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                        quickMenuViewModel.moveSelection(delta: -1, in: items)
+                    }
+                    return nil
+                case 124: // Right
+                    guard quickMenuViewModel.searchText.isEmpty else { return event }
+                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                        quickMenuViewModel.moveSelection(delta: 1, in: items)
+                    }
+                    return nil
+                case 125: // Down (next row in 2-column grid)
+                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                        quickMenuViewModel.moveSelection(delta: 2, in: items)
+                    }
+                    return nil
+                case 126: // Up (previous row in 2-column grid)
+                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                        quickMenuViewModel.moveSelection(delta: -2, in: items)
+                    }
+                    return nil
+                default:
+                    break
                 }
-                return nil
             }
             if event.keyCode == 36 || event.keyCode == 76 { // Return
                 if let item = activeItem {
@@ -629,18 +654,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return nil
             }
-            if flags.isEmpty, let chars = event.charactersIgnoringModifiers, let digit = Int(chars), (1...9).contains(digit) {
-                let recent = Array(store.items.filter { !$0.isPinned }.prefix(max(1, store.settings.quickMenuItemLimit)))
-                let idx = digit - 1
-                if idx < recent.count {
-                    handleQuickMenuSelection(recent[idx], asPlainText: false)
+            if flags == .command {
+                let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+                if let digit = Int(key), (1...9).contains(digit) {
+                    let idx = digit - 1
+                    if idx < items.count {
+                        handleQuickMenuSelection(items[idx], asPlainText: false)
+                    }
+                    return nil
                 }
-                return nil
-            }
-            if flags == .command && event.charactersIgnoringModifiers == "," {
-                hideQuickMenu(animated: false)
-                openSettingsWindow()
-                return nil
+                switch key {
+                case "f":
+                    quickMenuViewModel.focusSearchTrigger += 1
+                    return nil
+                case "p":
+                    if let item = activeItem {
+                        withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                            store.togglePin(item)
+                        }
+                    }
+                    return nil
+                case "e":
+                    if let item = activeItem {
+                        quickMenuViewModel.editingDraft = ClipEditDraft(item: item)
+                    }
+                    return nil
+                case ",":
+                    hideQuickMenu(animated: false)
+                    openSettingsWindow()
+                    return nil
+                default:
+                    break
+                }
+                if event.keyCode == 51, let item = activeItem { // ⌘Delete
+                    withAnimation(DesignMetrics.snappySpring(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)) {
+                        store.delete(item)
+                    }
+                    return nil
+                }
             }
             return event
         }
@@ -757,7 +808,9 @@ extension AppDelegate: NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         guard let resigningWindow = notification.object as? NSWindow else { return }
         if resigningWindow === quickMenuPanel {
-            hideQuickMenu()
+            if !quickMenuViewModel.isPinnedOpen && !quickMenuViewModel.isPresentingModalSheet {
+                hideQuickMenu()
+            }
         } else if resigningWindow === panel, !viewModel.isPresentingModalSheet {
             hidePanel()
         }

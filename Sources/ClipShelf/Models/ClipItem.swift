@@ -165,6 +165,7 @@ struct ClipItem: Identifiable, Codable, Equatable, Hashable {
     var rtfFilename: String?
     var htmlFilename: String?
     var fontSummary: String?
+    var cardBackgroundHex: String?
     var imageFilename: String?
     var imageWidth: Int?
     var imageHeight: Int?
@@ -184,6 +185,7 @@ struct ClipItem: Identifiable, Codable, Equatable, Hashable {
         rtfFilename: String? = nil,
         htmlFilename: String? = nil,
         fontSummary: String? = nil,
+        cardBackgroundHex: String? = nil,
         imageFilename: String? = nil,
         imageWidth: Int? = nil,
         imageHeight: Int? = nil,
@@ -202,6 +204,7 @@ struct ClipItem: Identifiable, Codable, Equatable, Hashable {
         self.rtfFilename = rtfFilename
         self.htmlFilename = htmlFilename
         self.fontSummary = fontSummary
+        self.cardBackgroundHex = cardBackgroundHex
         self.imageFilename = imageFilename
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
@@ -223,6 +226,7 @@ struct ClipItem: Identifiable, Codable, Equatable, Hashable {
         self.rtfFilename = try container.decodeIfPresent(String.self, forKey: .rtfFilename)
         self.htmlFilename = try container.decodeIfPresent(String.self, forKey: .htmlFilename)
         self.fontSummary = try container.decodeIfPresent(String.self, forKey: .fontSummary)
+        self.cardBackgroundHex = try container.decodeIfPresent(String.self, forKey: .cardBackgroundHex)
         self.imageFilename = try container.decodeIfPresent(String.self, forKey: .imageFilename)
         self.imageWidth = try container.decodeIfPresent(Int.self, forKey: .imageWidth)
         self.imageHeight = try container.decodeIfPresent(Int.self, forKey: .imageHeight)
