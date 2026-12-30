@@ -29,7 +29,7 @@ A lightweight, native macOS menu bar clipboard manager written in **Swift** and 
 - **Privacy & Backup**
   - 100% local storage at `~/Library/Application Support/ClipShelf/` (`history.json`, `categories.json`, and `Media/`).
   - Automatically ignores password-manager/concealed pasteboard items, includes one-click **Pause Capture**, and cleans up deleted media files automatically.
-  - Export history to JSON or plain text anytime, and enable **Launch at Login** (`SMAppService`).
+  - Export history to JSON or plain text anytime, and enable **Start ClipShelf automatically when macOS starts** in **Settings → General → Startup** (uses native `SMAppService` in `/Applications`, with automatic user `~/Library/LaunchAgents/com.clipshelf.app.plist` fallback for ad-hoc or non-Applications builds).
 
 ## Compatibility & Requirements
 

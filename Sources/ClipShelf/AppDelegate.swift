@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupObservers()
         setupKeyMonitor()
 
+        store.settings.launchAtLogin = LaunchAtLoginManager.isEnabled
         updateStatusIcon(isPaused: store.isPaused)
     }
 

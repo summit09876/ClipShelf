@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 final class SettingsViewModel: ObservableObject {
     @Published var accessibilityGranted: Bool = PasteHelper.isAccessibilityGranted(prompt: false)
+    @Published var launchAtLoginStatus: LaunchAtLoginStatus = LaunchAtLoginManager.status
     @Published var showClearAllAlert: Bool = false
     @Published var showClearUnpinnedAlert: Bool = false
     @Published var launchAtLoginError: String?
@@ -10,6 +11,7 @@ final class SettingsViewModel: ObservableObject {
 
     func refreshAccessibility() {
         accessibilityGranted = PasteHelper.isAccessibilityGranted(prompt: false)
+        launchAtLoginStatus = LaunchAtLoginManager.status
     }
 }
 
@@ -93,6 +95,38 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Startup") {
+                Toggle("Start ClipShelf automatically when macOS starts", isOn: Binding(
+                    get: { viewModel.launchAtLoginStatus.isEnabled || viewModel.launchAtLoginStatus == .requiresApproval },
+                    set: { newValue in
+                        let result = LaunchAtLoginManager.setEnabled(newValue)
+                        viewModel.launchAtLoginStatus = result.status
+                        store.settings.launchAtLogin = result.status.isEnabled
+                        viewModel.launchAtLoginError = result.errorMessage
+                    }
+                ))
+
+                HStack(spacing: 8) {
+                    Text(viewModel.launchAtLoginStatus.descriptionText)
+                        .font(.caption)
+                        .foregroundColor(viewModel.launchAtLoginStatus == .requiresApproval ? .orange : .secondary)
+                    Spacer()
+                    if viewModel.launchAtLoginStatus == .requiresApproval {
+                        Button("Open Login Items") {
+                            LaunchAtLoginManager.openLoginItemsSettings()
+                        }
+                        .clipGlassButton()
+                        .controlSize(.small)
+                    }
+                }
+
+                if let launchAtLoginError = viewModel.launchAtLoginError {
+                    Text(launchAtLoginError)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
+
             Section("Menu Bar Icon") {
                 Picker("Clicking menu bar icon opens", selection: $store.settings.menuBarClickBehavior) {
                     ForEach(MenuBarClickBehavior.allCases) { mode in
@@ -128,25 +162,6 @@ struct SettingsView: View {
             }
 
             Section {
-                Toggle("Launch ClipShelf at login", isOn: Binding(
-                    get: { store.settings.launchAtLogin },
-                    set: { newValue in
-                        let ok = LaunchAtLoginManager.setEnabled(newValue)
-                        if ok {
-                            store.settings.launchAtLogin = newValue
-                            viewModel.launchAtLoginError = nil
-                        } else {
-                            viewModel.launchAtLoginError = "Move ClipShelf.app into /Applications to enable Launch at Login."
-                        }
-                    }
-                ))
-
-                if let launchAtLoginError = viewModel.launchAtLoginError {
-                    Text(launchAtLoginError)
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                }
-
                 Toggle("Preserve exact fonts, colors & formatting (RTF / HTML)", isOn: $store.settings.preserveRichFormatting)
                 Toggle("Auto-categorize Images, Links, and Code", isOn: $store.settings.autoCategorize)
                 Toggle("Show source app name", isOn: $store.settings.showSourceApp)
